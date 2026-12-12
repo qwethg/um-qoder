@@ -1,9 +1,9 @@
 [build]
-  publish = "build/web"
-  command = "flutter build web --release"
+  publish = "dist"
+  command = "npm run build"
 
 [build.environment]
-  FLUTTER_VERSION = "3.24.5"
+  NODE_VERSION = "22"
 
 [[redirects]]
   from = "/*"
