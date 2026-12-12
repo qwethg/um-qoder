@@ -34,6 +34,8 @@ import {
   shareCardViaSystem,
 } from '../services/cardCanvasRenderer';
 
+import { encodeWheelCapsule } from '../lib/wheelCapsule';
+
 /**
  * 将用户本地上传的图片居中正方形裁切并压缩为 256×256 Base64 DataURL（纯本地离线处理）
  */
@@ -94,6 +96,9 @@ export function ShareStudioPage() {
     currentRadarTheme,
     customThemes,
     openAssessStudio,
+    currentChapter,
+    navigate,
+    activeMicroFocusIds,
   } = useApp();
 
   const lang = preferences.language;
@@ -213,6 +218,7 @@ export function ShareStudioPage() {
       styleMode,
       scoreScale,
       verdictText: verdictInput.trim() || undefined,
+      chapterBadgeText: `CH.${activeAssessment.chapterNumber ?? currentChapter.chapterNumber} · ${currentChapter.title}`,
       language: lang,
       abilities: ABILITIES,
     };
@@ -226,6 +232,7 @@ export function ShareStudioPage() {
     styleMode,
     template,
     verdictInput,
+    currentChapter,
   ]);
 
   // 实时绘制 1080×1440 Canvas 海报预览
@@ -581,16 +588,33 @@ export function ShareStudioPage() {
               )}
             </div>
 
-            {/* 分制切换（0-99 OVR vs 0-10 经典）与 几何风格切换 */}
+            {/* 分制切换（SYNC / OVR / 0-10）与 几何风格切换 */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('shareScaleMode')}
                 </span>
                 <div
-                  className="grid grid-cols-2 rounded-xl p-1"
+                  className="grid grid-cols-3 rounded-xl p-1"
                   style={{ backgroundColor: 'var(--bg-subtle)' }}
                 >
+                  <button
+                    type="button"
+                    onClick={() => setScoreScale('sync-100')}
+                    className="rounded-lg py-1.5 text-xs font-semibold transition-colors"
+                    style={{
+                      backgroundColor:
+                        scoreScale === 'sync-100'
+                          ? 'var(--bg-surface)'
+                          : 'transparent',
+                      color:
+                        scoreScale === 'sync-100'
+                          ? 'var(--text-primary)'
+                          : 'var(--text-secondary)',
+                    }}
+                  >
+                    SYNC 理想契合分
+                  </button>
                   <button
                     type="button"
                     onClick={() => setScoreScale('ovr-100')}
@@ -606,7 +630,7 @@ export function ShareStudioPage() {
                           : 'var(--text-secondary)',
                     }}
                   >
-                    0-99 OVR
+                    OVR 竞技百分制
                   </button>
                   <button
                     type="button"
@@ -623,7 +647,7 @@ export function ShareStudioPage() {
                           : 'var(--text-secondary)',
                     }}
                   >
-                    0-10 AVG
+                    0-10 经典十分制
                   </button>
                 </div>
               </div>
@@ -756,6 +780,53 @@ export function ShareStudioPage() {
                   color: 'var(--text-primary)',
                 }}
               />
+            </div>
+          </section>
+
+          {/* 球队合盘 · 轮子胶囊码 */}
+          <section className="surface-card p-5 space-y-4 border border-brand-accent/20 bg-brand-accent/5 dark:bg-brand-accent/10">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles size={16} strokeWidth={1.75} className="text-[var(--brand-accent)]" />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  {lang === 'zh' ? '球队合盘 · 轮子胶囊码' : 'Team Constellation Capsule'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('team')}
+                className="text-xs font-medium text-[var(--brand-accent)] hover:underline"
+              >
+                {lang === 'zh' ? '前往星盘工坊 →' : 'Go to Team Hub →'}
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              {lang === 'zh' 
+                ? '复制下方微信接龙文本发送至球队群，即可在「球队星盘」工坊中零后端本地生成全队生态合盘与互补搭档推荐。'
+                : 'Copy the WeChat solitaire text below to generate a zero-backend team constellation locally.'}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (activeAssessment) {
+                    const capsule = encodeWheelCapsule({
+                      nickname: playerProfile.nickname || '神秘飞盘手',
+                      jerseyNumber: playerProfile.jerseyNumber || '',
+                      role: playerProfile.role || '',
+                      scores: activeAssessment.scores,
+                      activeMicroFocusIds: activeMicroFocusIds || [],
+                      chapterNumber: activeAssessment.chapterNumber ?? currentChapter.chapterNumber
+                    });
+                    const text = `🥏 ${playerProfile.nickname || '神秘飞盘手'} 的飞盘之轮\n${capsule}`;
+                    await navigator.clipboard.writeText(text);
+                    showToast(lang === 'zh' ? '✅ 已复制轮子胶囊接龙文本' : '✅ Copied capsule text');
+                  }
+                }}
+                className="flex-1 py-2 text-xs font-medium rounded-xl border border-[var(--brand-accent)] text-[var(--brand-accent)] bg-transparent hover:bg-[var(--brand-accent)] hover:text-white transition-colors"
+              >
+                {lang === 'zh' ? '一键复制微信接龙文本' : 'Copy Solitaire Text'}
+              </button>
             </div>
           </section>
 

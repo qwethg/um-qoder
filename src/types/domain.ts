@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 
 /**
- * Ultimate Wheel v2 全局领域模型与跨模块冻结接口契约
- * 注意：本文件在阶段一冻结，并行开发阶段严禁私自改动已有导出签名。
+ * Ultimate Wheel v3 全局领域模型与跨模块冻结接口契约
+ * 注意：本文件在阶段一冻结，保留 v2 全部导出向后兼容并增量扩展 v3 协议契约。
  */
 
 /** 四大核心维度标识 */
@@ -48,6 +48,59 @@ export interface AbilityDefinition {
   descZh: string;
   /** 英文能力阐释 */
   descEn: string;
+  /** 深度盲评时的飞盘实战场景自检微问句（中文） */
+  diagnosticZh?: string;
+  /** 深度盲评时的飞盘实战场景自检微问句（英文） */
+  diagnosticEn?: string;
+}
+
+/** 理想心境原型预设 ID */
+export type HorizonArchetypeId =
+  | 'pickup_joy'
+  | 'club_contender'
+  | 'elite_competitor'
+  | 'custom';
+
+/** 理想篇章（Horizon Chapter）：锁定某一成长阶段的 10 分理想标尺 */
+export interface HorizonChapter {
+  /** 篇章唯一标识（如 "chapter_1"） */
+  id: string;
+  /** 递增篇章序号 1, 2, 3... */
+  chapterNumber: number;
+  /** 篇章标题（如 "第一篇章 · 初心校准"） */
+  title: string;
+  /** 关联的心境原型预设 ID */
+  archetypeId: HorizonArchetypeId;
+  /** ISO-8601 开启时间戳 */
+  createdAt: string;
+  /** 这一阶段想成为怎样的自己（愿景寄语） */
+  visionNote?: string;
+  /** 开启篇章时的 12 项 10 分理想定义快照 */
+  tenPointSnapshot?: Partial<Record<AbilityId, string>>;
+}
+
+/** 场上微契约（升级版微焦点：能力 + 场景触发微动作 If-Then Cue） */
+export interface MicroPact {
+  /** 关联的核心飞盘能力 ID */
+  abilityId: AbilityId;
+  /** 场景触发与微动作承诺（如 "每次切入未获盘 → 2秒内果断加速清出正面走廊"） */
+  cueAndAction: string;
+  /** ISO-8601 创建或更新时间戳 */
+  createdAt: string;
+}
+
+/** 10 秒草地脉冲体感随记 */
+export interface FieldPulseNote {
+  /** 脉冲随记唯一标识 */
+  id: string;
+  /** 关联的核心飞盘能力 ID */
+  abilityId: AbilityId;
+  /** ISO-8601 记录时间戳 */
+  createdAt: string;
+  /** 简短场上体感随记正文 */
+  note: string;
+  /** 记录时所属的理想篇章序号 */
+  chapterNumber?: number;
 }
 
 /** 个人理想锚点四个关键分值档位 */
@@ -83,6 +136,18 @@ export interface AssessmentRecord {
   aiVerdict?: string;
   /** 本次评估后锁定的 1~3 项微焦点能力 ID */
   microFocusIds?: string[];
+  /** 评估所属理想篇章 ID */
+  chapterId?: string;
+  /** 评估所属理想篇章序号 */
+  chapterNumber?: number;
+  /** 是否在净心盲评（无锚定）模式下完成 */
+  isBlindAssessed?: boolean;
+  /** AI 教练提取的苏格拉底灵魂一问 */
+  socraticQuestion?: string;
+  /** 玩家针对灵魂一问写下的本地自省回应 */
+  socraticReply?: string;
+  /** AI 教练对玩家自省回应的单轮温暖回响 */
+  coachFollowUp?: string;
 }
 
 /** 单项能力的个人目标锚点设定（对应 IndexedDB goalSettings 表） */
@@ -138,8 +203,8 @@ export type RadarChartStyle = 'stepped' | 'polygon';
 /** 飞盘选手能力卡三大高定海报模板 */
 export type ShareCardTemplate = 'obsidian-pro' | 'editorial-paper' | 'growth-overlay';
 
-/** 分值展示分制：0-100 竞技百分制 vs 0-10 经典十分制 */
-export type ScoreScaleMode = 'ovr-100' | 'classic-10';
+/** 分值展示分制：SYNC 理想契合百分制 / OVR 竞技百分制 / 0-10 经典十分制 */
+export type ScoreScaleMode = 'sync-100' | 'ovr-100' | 'classic-10';
 
 /** 界面外观主题模式 */
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -150,7 +215,7 @@ export type ResolvedThemeMode = 'light' | 'dark';
 /** 界面语言代码 */
 export type LanguageCode = 'zh' | 'en';
 
-/** 应用顶层视图路由标识 */
+/** 应用顶层视图路由标识（v3 新增 'team' 零后端球队星盘工坊） */
 export type AppRoute =
   | 'welcome'
   | 'guide'
@@ -158,6 +223,7 @@ export type AppRoute =
   | 'assess'
   | 'history'
   | 'share'
+  | 'team'
   | 'goals'
   | 'settings';
 
@@ -246,6 +312,10 @@ export interface AiReportRecord {
   summary?: string;
   /** 推荐微焦点能力 ID 列表 */
   suggestedMicroFocusIds?: string[];
+  /** 解析出的苏格拉底灵魂一问 */
+  socraticQuestion?: string;
+  /** 解析出的结构化微契约提案 */
+  suggestedMicroPacts?: Array<{ abilityId: AbilityId; cueAndAction: string }>;
   /** 错误信息 */
   error?: string;
   /** 生成耗时（毫秒） */
@@ -264,6 +334,10 @@ export interface ParsedAiCoachOutput {
   summary: string;
   /** 识别出的 1~3 项推荐微焦点能力 ID */
   suggestedMicroFocusIds: AbilityId[];
+  /** 针对分值反差或随笔提出的苏格拉底式灵魂一问 */
+  socraticQuestion: string;
+  /** 结构化微契约提案列表（能力 ID + 场景触发微动作） */
+  suggestedMicroPacts: Array<{ abilityId: AbilityId; cueAndAction: string }>;
   /** 原始或清理后的完整 Markdown 内容 */
   markdown: string;
 }
@@ -292,10 +366,14 @@ export interface AssessmentMetrics {
   totalScore: number;
   /** 12 项算术均分 [0, 10]（保留 1 位小数） */
   averageScore: number;
-  /** 球员卡总评 OVR = Math.round(averageScore * 10) [0, 100] */
+  /** 球员卡总评 OVR / SYNC = Math.round(averageScore * 10) [0, 100] */
   ovrScore: number;
-  /** 圆融度 / 均衡指数 Balance % [0, 100] */
+  /** 非对称角色感知圆融度 / 均衡指数 Balance % [0, 100] */
   balanceScore: number;
+  /** 12 项能力中位数基准 [0, 10] */
+  medianScore: number;
+  /** 相对中位数显著凹陷的结构性待补强能力列表（最多前 3 项） */
+  structuralDents: AbilityId[];
   /** 四大维度十分制均分 [0, 10]（保留 1 位小数） */
   categoryScores: Record<AbilityCategory, number>;
   /** 四大维度百分制竞技分 [0, 100] */
@@ -390,6 +468,8 @@ export interface ShareCardRenderOptions {
   scoreScale: ScoreScaleMode;
   /** 自定义覆盖的一句判词（<=35 字） */
   verdictText?: string;
+  /** 可选理想篇章铭牌文案（如 "CH.1 · 初心校准"） */
+  chapterBadgeText?: string;
   /** 海报界面语言（默认 'zh'） */
   language?: LanguageCode;
   /** 可选外部注入的 12 项能力定义 */
@@ -468,7 +548,7 @@ export interface BackupPayloadV1 {
   aiReports?: LegacyV1AiReportJson[];
 }
 
-/** 新版 Web 重制版导出的 version: 2 顶层 JSON 载荷 */
+/** 新版 Web 导出的向后兼容顶层 JSON 备份载荷（兼容 v2 / v3 扩展字段） */
 export interface BackupPayloadV2 {
   version: 2;
   exportDate: string;
@@ -479,4 +559,96 @@ export interface BackupPayloadV2 {
   playerProfile: PlayerProfile;
   activeMicroFocusIds: string[];
   preferences: Partial<AppPreferences>;
+  /** v3 增量：理想篇章历史列表 */
+  chapters?: HorizonChapter[];
+  /** v3 增量：当前激活的场上微契约列表 */
+  activeMicroPacts?: MicroPact[];
+  /** v3 增量：10 秒草地脉冲体感随记列表 */
+  fieldPulses?: FieldPulseNote[];
+  /** v3 增量：球队星盘本地沙盒胶囊码列表 */
+  teamCapsules?: string[];
+}
+
+/** 无状态轮子胶囊紧凑载荷（UTF-8 JSON -> Base64URL 编码为 UW3.<payload>） */
+export interface WheelCapsulePayload {
+  /** 协议版本号（固定为 3） */
+  v: 3;
+  /** 玩家昵称（空则回退匿名盘友） */
+  n: string;
+  /** 可选背号 */
+  j?: string;
+  /** 可选场上角色 */
+  r?: PlayerRole;
+  /** 可选理想篇章序号 */
+  c?: number;
+  /** 评估日期字符串（YYYY-MM-DD） */
+  d: string;
+  /** 长度严格为 12 的 0..10 分值数组（对应 ABILITY_IDS 0..11） */
+  s: number[];
+  /** 可选 1~3 项微焦点在 ABILITY_IDS 中的索引 (0..11) */
+  f?: number[];
+}
+
+/** 解析后的单名队员轮子胶囊实体 */
+export interface TeamMemberCapsule {
+  /** 队员去重标识（如 nickname#jersey） */
+  id: string;
+  /** 原始 UW3. 胶囊字符串 */
+  rawCode: string;
+  /** 队员昵称 */
+  nickname: string;
+  /** 背号 */
+  jerseyNumber: string;
+  /** 场上位置角色 */
+  role: PlayerRole;
+  /** 所属理想篇章序号 */
+  chapterNumber: number;
+  /** 评估日期 YYYY-MM-DD */
+  dateStr: string;
+  /** 12 项能力得分映射 */
+  scores: Record<AbilityId, number>;
+  /** 本周期微焦点能力 ID 列表 */
+  microFocusIds: AbilityId[];
+  /** 派生核心数学指标（含角色感知圆融度） */
+  metrics: AssessmentMetrics;
+}
+
+/** 球队星盘无排行榜互补镜像搭档推荐对 */
+export interface SynergyPair {
+  /** 搭档组合唯一标识 */
+  id: string;
+  /** 队员 A 显示名 */
+  memberA: string;
+  /** 队员 B 显示名 */
+  memberB: string;
+  /** 是否为双向镜像互助（双方强项互哺对方微契约） */
+  isMutual: boolean;
+  /** 队员 A 可赋能队员 B 的能力项列表 */
+  aHelpsBOn: AbilityId[];
+  /** 队员 B 可赋能队员 A 的能力项列表 */
+  bHelpsAOn: AbilityId[];
+  /** 中文温和结对建议摘要 */
+  summaryZh: string;
+  /** 英文温和结对建议摘要 */
+  summaryEn: string;
+}
+
+/** 零后端球队星盘合盘生态分析报告 */
+export interface TeamConstellationReport {
+  /** 入池参评队员人数 */
+  memberCount: number;
+  /** 全队 12 项算术均分映射 */
+  teamMeanScores: Record<AbilityId, number>;
+  /** 全队均值派生的核心指标 */
+  teamMetrics: AssessmentMetrics;
+  /** 各场上角色人数分布统计 */
+  roleCounts: Record<'Handler' | 'Cutter' | 'Hybrid' | 'Unset', number>;
+  /** 各场上角色子群的 12 项算术均分映射 */
+  roleMeanScores: Partial<Record<'Handler' | 'Cutter' | 'Hybrid', Record<AbilityId, number>>>;
+  /** 团队集体优势长板 Top 3 */
+  collectiveStrengths: AbilityId[];
+  /** 全队共性凹陷 / 冬训优先补强项 Top 3 */
+  trainingPriorities: AbilityId[];
+  /** 无排行榜互补镜像搭档推荐列表 */
+  synergyPairs: SynergyPair[];
 }

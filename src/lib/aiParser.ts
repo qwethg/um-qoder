@@ -106,65 +106,157 @@ function extractSummaryFromMarkdown(markdown: string): string {
 /**
  * 识别文本中提到的 1~3 项推荐微焦点能力 ID
  */
-function extractMicroFocusIdsFromMarkdown(markdown: string): AbilityId[] {
-  if (!markdown) {
-    return [];
+function extractSocraticQuestionFromMarkdown(markdown: string): string | undefined {
+  if (!markdown) return undefined;
+  
+  // Try exact > 【追问】：...
+  const explicitMatch = markdown.match(/(?:^|\n)\s*>\s*【追问】[：:]\s*([^\n]+)/);
+  if (explicitMatch && explicitMatch[1]) {
+    return explicitMatch[1].trim();
   }
 
-  // 1. 优先在 `## 微焦点` 或 `## 微焦点行动建议` 或 `## 下一步行动` 章节内检索
-  let searchScope = markdown;
-  const sectionMatch = markdown.match(
-    /##\s*(?:💡\s*)?(?:微焦点[^\n]*|下一步行动[^\n]*)[\s\S]*/,
-  );
+  // Fallback to first question sentence under ## 灵魂一问
+  const sectionMatch = markdown.match(/##\s*灵魂一问[\s\S]*?(?=\n##|$)/);
   if (sectionMatch && sectionMatch[0]) {
-    searchScope = sectionMatch[0];
-  }
-
-  const identified: AbilityId[] = [];
-
-  for (const ability of ABILITIES) {
-    // 匹配中文全名、英文名、或 ID
-    const zhName = ability.nameZh;
-    // 特殊处理 "接盘/读盘" -> 匹配 "接盘" 或 "读盘"
-    const zhVariants = zhName.includes('/') ? zhName.split('/') : [zhName];
-
-    let matched = false;
-    for (const variant of zhVariants) {
-      if (searchScope.includes(variant)) {
-        matched = true;
-        break;
-      }
-    }
-
-    if (!matched && searchScope.toLowerCase().includes(ability.id)) {
-      matched = true;
-    }
-    if (!matched && searchScope.toLowerCase().includes(ability.nameEn.toLowerCase())) {
-      matched = true;
-    }
-
-    if (matched && !identified.includes(ability.id)) {
-      identified.push(ability.id);
-      if (identified.length >= 3) {
-        break;
+    const lines = sectionMatch[0].split('\n');
+    for (const line of lines) {
+      if (line.includes('灵魂一问')) continue;
+      const clean = line.replace(/^[-*>\s]+/, '').trim();
+      if (!clean) continue;
+      const qMatch = clean.match(/[^。！？!?]+[！？!?]/);
+      if (qMatch) {
+        return qMatch[0].trim();
       }
     }
   }
 
-  return identified;
+  return undefined;
 }
 
-/**
- * 解析 AI 流式或完整输出的 Markdown 文本为结构化教练结果
- */
+function resolveAbilityId(rawName: string): AbilityId | null {
+  const normalized = rawName.toLowerCase().trim();
+  for (const ability of ABILITIES) {
+    if (normalized === ability.id.toLowerCase()) return ability.id;
+    if (normalized === ability.nameEn.toLowerCase()) return ability.id;
+    if (ability.nameZh.includes(normalized) || normalized.includes(ability.nameZh)) return ability.id;
+    const variants = ability.nameZh.includes('/') ? ability.nameZh.split('/') : [ability.nameZh];
+    for (const v of variants) {
+      if (normalized.includes(v)) return ability.id;
+    }
+    // Handle old/new variants mapping
+    if (ability.id === 'spatial_awareness' && normalized.includes('空间感')) return ability.id;
+    if (ability.id === 'catching' && (normalized.includes('接盘') || normalized.includes('读盘'))) return ability.id;
+    if (ability.id === 'teamwork' && normalized.includes('团队')) return ability.id;
+    if (ability.id === 'mentality' && normalized.includes('心态')) return ability.id;
+  }
+  return null;
+}
+
+function extractMicroPactsFromMarkdown(markdown: string): { suggestedMicroPacts: Array<{ abilityId: AbilityId; cueAndAction: string }>, suggestedMicroFocusIds: AbilityId[] } {
+  if (!markdown) return { suggestedMicroPacts: [], suggestedMicroFocusIds: [] };
+
+  const suggestedMicroPacts: Array<{ abilityId: AbilityId; cueAndAction: string }> = [];
+  const suggestedMicroFocusIds: AbilityId[] = [];
+
+  // Priority 1: Parse [PACT: <id_or_zh_or_en_name> | <cueAndAction>]
+  const regex = /\[PACT:\s*([^|\]]+)\s*\|\s*([^\]]+)\]/g;
+  let match;
+  while ((match = regex.exec(markdown)) !== null) {
+    if (suggestedMicroPacts.length >= 3) break;
+    if (!match[1] || !match[2]) continue;
+    const rawName = match[1].trim();
+    const cueAndAction = match[2].trim();
+    const abilityId = resolveAbilityId(rawName);
+    
+    if (abilityId && !suggestedMicroFocusIds.includes(abilityId)) {
+      suggestedMicroPacts.push({
+        abilityId,
+        cueAndAction,
+      });
+      suggestedMicroFocusIds.push(abilityId);
+    }
+  }
+
+  if (suggestedMicroPacts.length > 0) {
+    return { suggestedMicroPacts, suggestedMicroFocusIds };
+  }
+
+  // Priority 2: Fallback search within ## 本周期微契约 or ## 微焦点
+  let searchScope = markdown;
+  const sectionMatch = markdown.match(/##\s*(?:💡\s*)?(?:微焦点|本周期微契约|下一步行动)[^\n]*([\s\S]*?)(?=\n##|$)/);
+  if (sectionMatch && sectionMatch[1]) {
+    searchScope = sectionMatch[1];
+  }
+
+  const matches: { abilityId: AbilityId, index: number }[] = [];
+  
+  // Ignore negated clauses like 无需/不必/已经很出色 preceding an ability
+  const ignorePatterns = ['无需', '不必', '已经很出色', '不需要', '不用'];
+  
+  for (const ability of ABILITIES) {
+    const zhVariants = ability.nameZh.includes('/') ? ability.nameZh.split('/') : [ability.nameZh];
+    const oldVariants: string[] = [];
+    if (ability.id === 'spatial_awareness') oldVariants.push('空间感');
+    if (ability.id === 'catching') oldVariants.push('接盘', '读盘');
+    if (ability.id === 'teamwork') oldVariants.push('团队');
+    if (ability.id === 'mentality') oldVariants.push('心态');
+    
+    const searchTerms = [
+      ability.id,
+      ability.nameEn.toLowerCase(),
+      ...zhVariants,
+      ...oldVariants
+    ];
+
+    let minIndex = -1;
+    for (const term of searchTerms) {
+      let idx = searchScope.toLowerCase().indexOf(term.toLowerCase());
+      while (idx !== -1) {
+        // Find the boundary of the current line/clause
+        const lineStart = Math.max(0, searchScope.lastIndexOf('\n', idx));
+        const lineEnd = searchScope.indexOf('\n', idx);
+        const actualLineEnd = lineEnd === -1 ? searchScope.length : lineEnd;
+        const lineContext = searchScope.substring(lineStart, actualLineEnd).toLowerCase();
+        
+        const hasNegation = ignorePatterns.some(p => lineContext.includes(p));
+        if (!hasNegation) {
+          if (minIndex === -1 || idx < minIndex) {
+            minIndex = idx;
+          }
+          break;
+        }
+        idx = searchScope.toLowerCase().indexOf(term.toLowerCase(), idx + term.length);
+      }
+    }
+
+    if (minIndex !== -1) {
+      matches.push({ abilityId: ability.id, index: minIndex });
+    }
+  }
+
+  matches.sort((a, b) => a.index - b.index);
+
+  for (const m of matches) {
+    if (suggestedMicroFocusIds.length >= 3) break;
+    if (!suggestedMicroFocusIds.includes(m.abilityId)) {
+      suggestedMicroFocusIds.push(m.abilityId);
+    }
+  }
+
+  return { suggestedMicroPacts: [], suggestedMicroFocusIds };
+}
+
 export function parseAiCoachOutput(markdown: string): ParsedAiCoachOutput {
   const verdict = extractVerdictFromText(markdown);
   const summary = extractSummaryFromMarkdown(markdown);
-  const suggestedMicroFocusIds = extractMicroFocusIdsFromMarkdown(markdown);
+  const socraticQuestion = extractSocraticQuestionFromMarkdown(markdown);
+  const { suggestedMicroPacts, suggestedMicroFocusIds } = extractMicroPactsFromMarkdown(markdown);
 
   return {
     verdict,
     summary,
+    socraticQuestion: socraticQuestion ?? '',
+    suggestedMicroPacts,
     suggestedMicroFocusIds,
     markdown,
   };

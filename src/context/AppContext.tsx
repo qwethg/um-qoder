@@ -16,9 +16,14 @@ import {
   type AppRoute,
   type AssessmentRecord,
   type BackupPayloadV2,
+  type FieldPulseNote,
   type GoalDescriptions,
   type GoalSettingRecord,
   type GoalTier,
+  type HorizonArchetypeId,
+  type HorizonChapter,
+  type LanguageCode,
+  type MicroPact,
   type PlayerProfile,
   type RadarThemeConfig,
   type ResolvedThemeMode,
@@ -28,6 +33,9 @@ import {
   ABILITIES,
   DEFAULT_GOAL_DESCRIPTIONS,
   DEFAULT_GOAL_DESCRIPTIONS_EN,
+  DEFAULT_MICRO_PACT_TEMPLATES,
+  HORIZON_ARCHETYPE_PRESETS,
+  getHorizonArchetypePresetById,
 } from '../constants/abilities';
 import { DEFAULT_AI_USER_SETTINGS } from '../constants/aiProviders';
 import {
@@ -36,6 +44,7 @@ import {
   getRadarThemeById,
 } from '../constants/themes';
 import {
+  DEFAULT_INITIAL_CHAPTER,
   DEFAULT_PLAYER_PROFILE,
   DEFAULT_PREFERENCES,
   db,
@@ -62,6 +71,24 @@ export interface AssessStudioInitMode {
 }
 
 /**
+ * 开启全新理想篇章（标尺升维）的入参契约
+ */
+export interface ElevateHorizonChapterParams {
+  title: string;
+  visionNote?: string;
+  archetypeId?: Exclude<HorizonArchetypeId, 'custom'> | 'custom';
+}
+
+/**
+ * 苏格拉底灵魂一问与玩家自省回应局部更新契约
+ */
+export interface AssessmentReflectionPatch {
+  socraticQuestion?: string;
+  socraticReply?: string;
+  coachFollowUp?: string;
+}
+
+/**
  * 全局应用状态中心契约
  */
 export interface AppContextValue {
@@ -78,6 +105,10 @@ export interface AppContextValue {
   previousAssessment: AssessmentRecord | null;
   saveAssessment: (record: AssessmentRecord) => Promise<void>;
   updateAssessmentVerdict: (assessmentId: string, verdict: string) => Promise<void>;
+  saveAssessmentReflection: (
+    assessmentId: string,
+    patch: AssessmentReflectionPatch,
+  ) => Promise<void>;
   deleteAssessment: (assessmentId: string) => Promise<void>;
 
   goalSettings: GoalSettingRecord[];
@@ -89,11 +120,34 @@ export interface AppContextValue {
   resetSingleGoalSetting: (abilityId: AbilityId) => Promise<void>;
   resetAllGoalSettings: () => Promise<void>;
 
+  chapters: HorizonChapter[];
+  currentChapter: HorizonChapter;
+  applyHorizonArchetype: (
+    archetypeId: Exclude<HorizonArchetypeId, 'custom'>,
+  ) => Promise<void>;
+  elevateHorizonChapter: (
+    params: ElevateHorizonChapterParams,
+  ) => Promise<HorizonChapter>;
+
   playerProfile: PlayerProfile;
   updatePlayerProfile: (profile: PlayerProfile) => Promise<void>;
   activeMicroFocusIds: AbilityId[];
   setActiveMicroFocusIds: (ids: AbilityId[]) => Promise<void>;
   toggleMicroFocusId: (id: AbilityId) => Promise<void>;
+
+  activeMicroPacts: MicroPact[];
+  saveMicroPacts: (pacts: MicroPact[]) => Promise<void>;
+  updateMicroPactCue: (
+    abilityId: AbilityId,
+    cueAndAction: string,
+  ) => Promise<void>;
+
+  fieldPulses: FieldPulseNote[];
+  addFieldPulse: (abilityId: AbilityId, note: string) => Promise<void>;
+  deleteFieldPulse: (pulseId: string) => Promise<void>;
+
+  teamCapsuleCodes: string[];
+  saveTeamCapsuleCodes: (codes: string[]) => Promise<void>;
 
   preferences: AppPreferences;
   resolvedTheme: ResolvedThemeMode;
@@ -122,7 +176,7 @@ export interface AppContextValue {
   reloadAllData: () => Promise<void>;
 }
 
-/** 合法顶层路由集合 */
+/** 合法顶层路由集合（v3 新增 'team' 球队星盘工坊） */
 const VALID_ROUTES: ReadonlySet<AppRoute> = new Set<AppRoute>([
   'welcome',
   'guide',
@@ -130,6 +184,7 @@ const VALID_ROUTES: ReadonlySet<AppRoute> = new Set<AppRoute>([
   'assess',
   'history',
   'share',
+  'team',
   'goals',
   'settings',
 ]);
@@ -151,6 +206,97 @@ function sanitizeMicroFocusIds(rawIds: readonly string[]): AbilityId[] {
     }
   }
   return unique;
+}
+
+/** 规范化场上微契约列表（去重、补齐默认微动作并限制最多 3 项） */
+function sanitizeMicroPacts(
+  rawPacts: readonly MicroPact[],
+  lang: LanguageCode,
+): MicroPact[] {
+  const unique: MicroPact[] = [];
+  const seen = new Set<AbilityId>();
+  const nowIso = new Date().toISOString();
+
+  for (const pact of rawPacts) {
+    if (!pact || typeof pact.abilityId !== 'string') {
+      continue;
+    }
+    if (!isValidAbilityId(pact.abilityId) || seen.has(pact.abilityId)) {
+      continue;
+    }
+    seen.add(pact.abilityId);
+    const trimmedCue =
+      typeof pact.cueAndAction === 'string' ? pact.cueAndAction.trim() : '';
+    const fallbackCue = DEFAULT_MICRO_PACT_TEMPLATES[pact.abilityId][lang];
+    unique.push({
+      abilityId: pact.abilityId,
+      cueAndAction: trimmedCue || fallbackCue,
+      createdAt:
+        typeof pact.createdAt === 'string' && pact.createdAt
+          ? pact.createdAt
+          : nowIso,
+    });
+    if (unique.length >= 3) {
+      break;
+    }
+  }
+  return unique;
+}
+
+/**
+ * 双向对齐 activeMicroFocusIds 与 activeMicroPacts
+ * 兼容旧版仅存 focusIds 的数据与新版带微动作契约的数据
+ */
+function reconcileMicroFocusAndPacts(
+  rawFocusIds: readonly string[],
+  rawPacts: readonly MicroPact[],
+  lang: LanguageCode,
+): { focusIds: AbilityId[]; pacts: MicroPact[] } {
+  const cleanFocus = sanitizeMicroFocusIds(rawFocusIds);
+  const cleanPacts = sanitizeMicroPacts(rawPacts, lang);
+
+  if (cleanPacts.length > 0 && cleanFocus.length === 0) {
+    return {
+      focusIds: cleanPacts.map((item) => item.abilityId),
+      pacts: cleanPacts,
+    };
+  }
+
+  if (cleanFocus.length > 0) {
+    const pactMap = new Map<AbilityId, MicroPact>(
+      cleanPacts.map((item) => [item.abilityId, item]),
+    );
+    const nowIso = new Date().toISOString();
+    const syncedPacts: MicroPact[] = cleanFocus.map(
+      (id) =>
+        pactMap.get(id) ?? {
+          abilityId: id,
+          cueAndAction: DEFAULT_MICRO_PACT_TEMPLATES[id][lang],
+          createdAt: nowIso,
+        },
+    );
+    return {
+      focusIds: cleanFocus,
+      pacts: syncedPacts,
+    };
+  }
+
+  return { focusIds: [], pacts: [] };
+}
+
+/** 按篇章序号升序排列理想篇章，若为空则回退至初始第 1 篇章 */
+function normalizeChapters(rawChapters: readonly HorizonChapter[]): HorizonChapter[] {
+  if (!Array.isArray(rawChapters) || rawChapters.length === 0) {
+    return [DEFAULT_INITIAL_CHAPTER];
+  }
+  return [...rawChapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+}
+
+/** 按创建时间倒序排列草地脉冲随记（最新在前） */
+function sortFieldPulsesDesc(notes: readonly FieldPulseNote[]): FieldPulseNote[] {
+  return [...notes].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
 }
 
 /** 按时间倒序排列评估记录（最新在前） */
@@ -201,12 +347,20 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
 
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
   const [goalSettings, setGoalSettings] = useState<GoalSettingRecord[]>([]);
+  const [chapters, setChapters] = useState<HorizonChapter[]>([
+    DEFAULT_INITIAL_CHAPTER,
+  ]);
   const [playerProfile, setPlayerProfile] = useState<PlayerProfile>(
     DEFAULT_PLAYER_PROFILE,
   );
   const [activeMicroFocusIds, setActiveMicroFocusIdsState] = useState<
     AbilityId[]
   >([]);
+  const [activeMicroPacts, setActiveMicroPactsState] = useState<MicroPact[]>(
+    [],
+  );
+  const [fieldPulses, setFieldPulses] = useState<FieldPulseNote[]>([]);
+  const [teamCapsuleCodes, setTeamCapsuleCodes] = useState<string[]>([]);
   const [preferences, setPreferences] =
     useState<AppPreferences>(DEFAULT_PREFERENCES);
   const [customThemes, setCustomThemes] = useState<RadarThemeConfig[]>([]);
@@ -309,6 +463,10 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       loadedPrefs,
       loadedCustomThemes,
       loadedAiSettings,
+      loadedChapters,
+      loadedMicroPacts,
+      loadedFieldPulses,
+      loadedTeamCapsules,
     ] = await Promise.all([
       db.getAllAssessments(),
       db.getAllGoalSettings(),
@@ -317,13 +475,27 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       db.getPreferences(),
       db.getAllCustomThemes(),
       db.getAiUserSettings(),
+      db.getChapters(),
+      db.getActiveMicroPacts(),
+      db.getFieldPulses(),
+      db.getTeamCapsules(),
     ]);
 
     const sorted = sortAssessmentsDesc(loadedAssessments);
+    const reconciled = reconcileMicroFocusAndPacts(
+      loadedMicroFocus,
+      loadedMicroPacts,
+      loadedPrefs.language,
+    );
+
     setAssessments(sorted);
     setGoalSettings(loadedGoals);
     setPlayerProfile(loadedProfile);
-    setActiveMicroFocusIdsState(sanitizeMicroFocusIds(loadedMicroFocus));
+    setActiveMicroFocusIdsState(reconciled.focusIds);
+    setActiveMicroPactsState(reconciled.pacts);
+    setChapters(normalizeChapters(loadedChapters));
+    setFieldPulses(sortFieldPulsesDesc(loadedFieldPulses));
+    setTeamCapsuleCodes(loadedTeamCapsules);
     setPreferences(loadedPrefs);
     setCustomThemes(loadedCustomThemes);
     setAiSettings(loadedAiSettings);
@@ -342,6 +514,10 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
           loadedPrefs,
           loadedCustomThemes,
           loadedAiSettings,
+          loadedChapters,
+          loadedMicroPacts,
+          loadedFieldPulses,
+          loadedTeamCapsules,
         ] = await Promise.all([
           db.getAllAssessments(),
           db.getAllGoalSettings(),
@@ -350,6 +526,10 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
           db.getPreferences(),
           db.getAllCustomThemes(),
           db.getAiUserSettings(),
+          db.getChapters(),
+          db.getActiveMicroPacts(),
+          db.getFieldPulses(),
+          db.getTeamCapsules(),
         ]);
 
         if (cancelled) {
@@ -357,10 +537,20 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
         }
 
         const sorted = sortAssessmentsDesc(loadedAssessments);
+        const reconciled = reconcileMicroFocusAndPacts(
+          loadedMicroFocus,
+          loadedMicroPacts,
+          loadedPrefs.language,
+        );
+
         setAssessments(sorted);
         setGoalSettings(loadedGoals);
         setPlayerProfile(loadedProfile);
-        setActiveMicroFocusIdsState(sanitizeMicroFocusIds(loadedMicroFocus));
+        setActiveMicroFocusIdsState(reconciled.focusIds);
+        setActiveMicroPactsState(reconciled.pacts);
+        setChapters(normalizeChapters(loadedChapters));
+        setFieldPulses(sortFieldPulsesDesc(loadedFieldPulses));
+        setTeamCapsuleCodes(loadedTeamCapsules);
         setPreferences(loadedPrefs);
         setCustomThemes(loadedCustomThemes);
         setAiSettings(loadedAiSettings);
@@ -389,6 +579,82 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     };
   }, []);
 
+  // ==================== 微焦点与场上微契约双向同步操作 ====================
+
+  const saveMicroPacts = useCallback(
+    async (pacts: MicroPact[]): Promise<void> => {
+      const sanitizedPacts = sanitizeMicroPacts(pacts, preferences.language);
+      const syncedFocusIds = sanitizedPacts.map((item) => item.abilityId);
+      await Promise.all([
+        db.saveActiveMicroPacts(sanitizedPacts),
+        db.saveActiveMicroFocusIds(syncedFocusIds),
+      ]);
+      setActiveMicroPactsState(sanitizedPacts);
+      setActiveMicroFocusIdsState(syncedFocusIds);
+    },
+    [preferences.language],
+  );
+
+  const setActiveMicroFocusIds = useCallback(
+    async (ids: AbilityId[]): Promise<void> => {
+      const sanitizedIds = sanitizeMicroFocusIds(ids);
+      const existingMap = new Map<AbilityId, MicroPact>(
+        activeMicroPacts.map((item) => [item.abilityId, item]),
+      );
+      const nowIso = new Date().toISOString();
+      const nextPacts: MicroPact[] = sanitizedIds.map(
+        (id) =>
+          existingMap.get(id) ?? {
+            abilityId: id,
+            cueAndAction: DEFAULT_MICRO_PACT_TEMPLATES[id][preferences.language],
+            createdAt: nowIso,
+          },
+      );
+      await Promise.all([
+        db.saveActiveMicroFocusIds(sanitizedIds),
+        db.saveActiveMicroPacts(nextPacts),
+      ]);
+      setActiveMicroFocusIdsState(sanitizedIds);
+      setActiveMicroPactsState(nextPacts);
+    },
+    [activeMicroPacts, preferences.language],
+  );
+
+  const toggleMicroFocusId = useCallback(
+    async (id: AbilityId): Promise<void> => {
+      const exists = activeMicroFocusIds.includes(id);
+      const nextIds = exists
+        ? activeMicroFocusIds.filter((item) => item !== id)
+        : [...activeMicroFocusIds, id].slice(-3);
+      await setActiveMicroFocusIds(nextIds);
+    },
+    [activeMicroFocusIds, setActiveMicroFocusIds],
+  );
+
+  const updateMicroPactCue = useCallback(
+    async (abilityId: AbilityId, cueAndAction: string): Promise<void> => {
+      const cleanCue =
+        cueAndAction.trim() ||
+        DEFAULT_MICRO_PACT_TEMPLATES[abilityId][preferences.language];
+      const exists = activeMicroPacts.some(
+        (item) => item.abilityId === abilityId,
+      );
+      const nowIso = new Date().toISOString();
+      const nextPacts: MicroPact[] = exists
+        ? activeMicroPacts.map((item) =>
+            item.abilityId === abilityId
+              ? { ...item, cueAndAction: cleanCue }
+              : item,
+          )
+        : [
+            ...activeMicroPacts,
+            { abilityId, cueAndAction: cleanCue, createdAt: nowIso },
+          ].slice(-3);
+      await saveMicroPacts(nextPacts);
+    },
+    [activeMicroPacts, preferences.language, saveMicroPacts],
+  );
+
   // ==================== 评估记录操作 ====================
 
   const latestAssessment = useMemo(
@@ -409,11 +675,10 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       });
       if (record.microFocusIds && record.microFocusIds.length > 0) {
         const cleanFocus = sanitizeMicroFocusIds(record.microFocusIds);
-        await db.saveActiveMicroFocusIds(cleanFocus);
-        setActiveMicroFocusIdsState(cleanFocus);
+        await setActiveMicroFocusIds(cleanFocus);
       }
     },
-    [],
+    [setActiveMicroFocusIds],
   );
 
   const updateAssessmentVerdict = useCallback(
@@ -435,6 +700,35 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     [],
   );
 
+  const saveAssessmentReflection = useCallback(
+    async (
+      assessmentId: string,
+      patch: AssessmentReflectionPatch,
+    ): Promise<void> => {
+      const existing = await db.getAssessment(assessmentId);
+      if (!existing) {
+        return;
+      }
+      const updated: AssessmentRecord = {
+        ...existing,
+        ...(patch.socraticQuestion !== undefined
+          ? { socraticQuestion: patch.socraticQuestion }
+          : {}),
+        ...(patch.socraticReply !== undefined
+          ? { socraticReply: patch.socraticReply }
+          : {}),
+        ...(patch.coachFollowUp !== undefined
+          ? { coachFollowUp: patch.coachFollowUp }
+          : {}),
+      };
+      await db.saveAssessment(updated);
+      setAssessments((prev) =>
+        prev.map((item) => (item.id === assessmentId ? updated : item)),
+      );
+    },
+    [],
+  );
+
   const deleteAssessment = useCallback(
     async (assessmentId: string): Promise<void> => {
       await db.deleteAssessment(assessmentId);
@@ -443,7 +737,7 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     [],
   );
 
-  // ==================== 目标锚点设定操作 ====================
+  // ==================== 目标锚点设定与理想篇章操作 ====================
 
   const goalSettingsMap = useMemo(() => {
     const map = new Map<string, GoalSettingRecord>();
@@ -453,13 +747,19 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     return map;
   }, [goalSettings]);
 
+  const currentChapter: HorizonChapter = useMemo(() => {
+    if (chapters.length === 0) {
+      return DEFAULT_INITIAL_CHAPTER;
+    }
+    return chapters[chapters.length - 1] ?? DEFAULT_INITIAL_CHAPTER;
+  }, [chapters]);
+
   const getGoalDescriptions = useCallback(
     (abilityId: AbilityId): Record<GoalTier, string> => {
       const langDefaults =
         preferences.language === 'en'
           ? DEFAULT_GOAL_DESCRIPTIONS_EN[abilityId]
           : DEFAULT_GOAL_DESCRIPTIONS[abilityId];
-      const zhDefaults = DEFAULT_GOAL_DESCRIPTIONS[abilityId];
       const customRecord = goalSettingsMap.get(abilityId);
 
       if (!customRecord) {
@@ -474,11 +774,21 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
         if (!customText) {
           continue;
         }
-        // 若当前为英文界面且存储文本恰好是未改动的官方中文默认句，则展示官方英文翻译
-        if (preferences.language === 'en' && customText === zhDefaults[tier]) {
-          merged[tier] = DEFAULT_GOAL_DESCRIPTIONS_EN[abilityId][tier];
+        // 若存储文本恰好匹配任一官方预设包的另一语种默认句，则随界面语言自动无损切换显示
+        if (preferences.language === 'en') {
+          const matchedPreset = HORIZON_ARCHETYPE_PRESETS.find(
+            (preset) => preset.goalsZh[abilityId][tier] === customText,
+          );
+          merged[tier] = matchedPreset
+            ? matchedPreset.goalsEn[abilityId][tier]
+            : customText;
         } else {
-          merged[tier] = customText;
+          const matchedPreset = HORIZON_ARCHETYPE_PRESETS.find(
+            (preset) => preset.goalsEn[abilityId][tier] === customText,
+          );
+          merged[tier] = matchedPreset
+            ? matchedPreset.goalsZh[abilityId][tier]
+            : customText;
         }
       }
 
@@ -511,9 +821,13 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
 
   const resetSingleGoalSetting = useCallback(
     async (abilityId: AbilityId): Promise<void> => {
+      const defaultSource =
+        preferences.language === 'en'
+          ? DEFAULT_GOAL_DESCRIPTIONS_EN[abilityId]
+          : DEFAULT_GOAL_DESCRIPTIONS[abilityId];
       const defaultRecord: GoalSettingRecord = {
         abilityId,
-        scoreDescriptions: { ...DEFAULT_GOAL_DESCRIPTIONS[abilityId] },
+        scoreDescriptions: { ...defaultSource },
       };
       await db.saveGoalSetting(defaultRecord);
       setGoalSettings((prev) => {
@@ -521,7 +835,7 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
         return [...rest, defaultRecord];
       });
     },
-    [],
+    [preferences.language],
   );
 
   const resetAllGoalSettings = useCallback(async (): Promise<void> => {
@@ -533,7 +847,141 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     setGoalSettings(defaults);
   }, []);
 
-  // ==================== 玩家名片与微焦点操作 ====================
+  const applyHorizonArchetype = useCallback(
+    async (
+      archetypeId: Exclude<HorizonArchetypeId, 'custom'>,
+    ): Promise<void> => {
+      const preset = getHorizonArchetypePresetById(archetypeId);
+      if (!preset) {
+        return;
+      }
+      const sourceGoals =
+        preferences.language === 'en' ? preset.goalsEn : preset.goalsZh;
+      const nextRecords: GoalSettingRecord[] = ABILITIES.map((ability) => ({
+        abilityId: ability.id,
+        scoreDescriptions: { ...sourceGoals[ability.id] },
+      }));
+
+      const nextChapters = chapters.map((ch) =>
+        ch.id === currentChapter.id ? { ...ch, archetypeId } : ch,
+      );
+
+      await Promise.all([
+        db.saveAllGoalSettings(nextRecords),
+        db.saveChapters(nextChapters),
+      ]);
+      setGoalSettings(nextRecords);
+      setChapters(nextChapters);
+    },
+    [chapters, currentChapter.id, preferences.language],
+  );
+
+  const elevateHorizonChapter = useCallback(
+    async (params: ElevateHorizonChapterParams): Promise<HorizonChapter> => {
+      const nextChapterNumber = currentChapter.chapterNumber + 1;
+      const resolvedArchetype: HorizonArchetypeId =
+        params.archetypeId ?? currentChapter.archetypeId;
+
+      let presetGoalsForSnapshot:
+        | Record<AbilityId, Record<GoalTier, string>>
+        | null = null;
+
+      if (params.archetypeId && params.archetypeId !== 'custom') {
+        const preset = getHorizonArchetypePresetById(params.archetypeId);
+        if (preset) {
+          const sourceGoals =
+            preferences.language === 'en' ? preset.goalsEn : preset.goalsZh;
+          presetGoalsForSnapshot = sourceGoals;
+          const nextRecords: GoalSettingRecord[] = ABILITIES.map((ability) => ({
+            abilityId: ability.id,
+            scoreDescriptions: { ...sourceGoals[ability.id] },
+          }));
+          await db.saveAllGoalSettings(nextRecords);
+          setGoalSettings(nextRecords);
+        }
+      }
+
+      const tenPointSnapshot: Partial<Record<AbilityId, string>> = {};
+      for (const ability of ABILITIES) {
+        tenPointSnapshot[ability.id] = presetGoalsForSnapshot
+          ? presetGoalsForSnapshot[ability.id][10]
+          : getGoalDescriptions(ability.id)[10];
+      }
+
+      const fallbackTitle =
+        preferences.language === 'en'
+          ? `Chapter ${nextChapterNumber}`
+          : `第 ${nextChapterNumber} 篇章`;
+      const cleanTitle = params.title.trim() || fallbackTitle;
+      const cleanVision = params.visionNote?.trim() || undefined;
+
+      const newChapter: HorizonChapter = {
+        id: `chapter_${nextChapterNumber}_${Date.now()}`,
+        chapterNumber: nextChapterNumber,
+        title: cleanTitle,
+        archetypeId: resolvedArchetype,
+        createdAt: new Date().toISOString(),
+        visionNote: cleanVision,
+        tenPointSnapshot,
+      };
+
+      const nextChapters = normalizeChapters([...chapters, newChapter]);
+      await db.saveChapters(nextChapters);
+      setChapters(nextChapters);
+      return newChapter;
+    },
+    [
+      chapters,
+      currentChapter.archetypeId,
+      currentChapter.chapterNumber,
+      getGoalDescriptions,
+      preferences.language,
+    ],
+  );
+
+  // ==================== 草地脉冲随记与球队星盘沙盒操作 ====================
+
+  const addFieldPulse = useCallback(
+    async (abilityId: AbilityId, note: string): Promise<void> => {
+      const cleanNote = note.trim();
+      if (!cleanNote) {
+        return;
+      }
+      const newPulse: FieldPulseNote = {
+        id: `pulse_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        abilityId,
+        createdAt: new Date().toISOString(),
+        note: cleanNote,
+        chapterNumber: currentChapter.chapterNumber,
+      };
+      const nextPulses = sortFieldPulsesDesc([newPulse, ...fieldPulses]);
+      await db.saveFieldPulses(nextPulses);
+      setFieldPulses(nextPulses);
+    },
+    [currentChapter.chapterNumber, fieldPulses],
+  );
+
+  const deleteFieldPulse = useCallback(
+    async (pulseId: string): Promise<void> => {
+      const nextPulses = fieldPulses.filter((item) => item.id !== pulseId);
+      await db.saveFieldPulses(nextPulses);
+      setFieldPulses(nextPulses);
+    },
+    [fieldPulses],
+  );
+
+  const saveTeamCapsuleCodes = useCallback(
+    async (codes: string[]): Promise<void> => {
+      const cleanCodes = Array.from(
+        new Set(codes.map((code) => code.trim()).filter(Boolean)),
+      );
+      await db.saveTeamCapsules(cleanCodes);
+      setTeamCapsuleCodes(cleanCodes);
+    },
+    [],
+  );
+
+  // ==================== 玩家名片操作 ====================
 
   const updatePlayerProfile = useCallback(
     async (profile: PlayerProfile): Promise<void> => {
@@ -541,27 +989,6 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       setPlayerProfile(profile);
     },
     [],
-  );
-
-  const setActiveMicroFocusIds = useCallback(
-    async (ids: AbilityId[]): Promise<void> => {
-      const sanitized = sanitizeMicroFocusIds(ids);
-      await db.saveActiveMicroFocusIds(sanitized);
-      setActiveMicroFocusIdsState(sanitized);
-    },
-    [],
-  );
-
-  const toggleMicroFocusId = useCallback(
-    async (id: AbilityId): Promise<void> => {
-      const exists = activeMicroFocusIds.includes(id);
-      const nextIds = exists
-        ? activeMicroFocusIds.filter((item) => item !== id)
-        : [...activeMicroFocusIds, id].slice(-3);
-      await db.saveActiveMicroFocusIds(nextIds);
-      setActiveMicroFocusIdsState(nextIds);
-    },
-    [activeMicroFocusIds],
   );
 
   // ==================== 外观偏好、主题与语言操作 ====================
@@ -702,6 +1129,7 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       previousAssessment,
       saveAssessment,
       updateAssessmentVerdict,
+      saveAssessmentReflection,
       deleteAssessment,
 
       goalSettings,
@@ -710,11 +1138,27 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       resetSingleGoalSetting,
       resetAllGoalSettings,
 
+      chapters,
+      currentChapter,
+      applyHorizonArchetype,
+      elevateHorizonChapter,
+
       playerProfile,
       updatePlayerProfile,
       activeMicroFocusIds,
       setActiveMicroFocusIds,
       toggleMicroFocusId,
+
+      activeMicroPacts,
+      saveMicroPacts,
+      updateMicroPactCue,
+
+      fieldPulses,
+      addFieldPulse,
+      deleteFieldPulse,
+
+      teamCapsuleCodes,
+      saveTeamCapsuleCodes,
 
       preferences,
       resolvedTheme,
@@ -741,19 +1185,27 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     }),
     [
       activeMicroFocusIds,
+      activeMicroPacts,
       activeRoute,
+      addFieldPulse,
       aiSettings,
       allRadarThemes,
+      applyHorizonArchetype,
       assessInitMode,
       assessments,
+      chapters,
       clearAllData,
       completeOnboarding,
+      currentChapter,
       currentRadarTheme,
       customThemes,
       deleteAssessment,
       deleteCustomRadarTheme,
+      deleteFieldPulse,
       dismissRecalibrationPrompt,
+      elevateHorizonChapter,
       exportBackupJson,
+      fieldPulses,
       getGoalDescriptions,
       goalSettings,
       importBackupJson,
@@ -770,16 +1222,21 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       resetSingleGoalSetting,
       resolvedTheme,
       saveAssessment,
+      saveAssessmentReflection,
       saveCustomRadarTheme,
+      saveMicroPacts,
+      saveTeamCapsuleCodes,
       selectRadarTheme,
       setActiveMicroFocusIds,
       sharePreselect,
+      teamCapsuleCodes,
       toggleLanguage,
       toggleMicroFocusId,
       toggleTheme,
       updateAiSettings,
       updateAssessmentVerdict,
       updateGoalSetting,
+      updateMicroPactCue,
       updatePlayerProfile,
       updatePreferences,
     ],

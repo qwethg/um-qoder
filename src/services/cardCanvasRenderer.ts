@@ -4,12 +4,14 @@ import type {
   AssessmentMetrics,
   LanguageCode,
   PillarCode,
+  PlayerRole,
   Point2D,
   RadarChartStyle,
   RadarThemeConfig,
   ScoreScaleMode,
   ShareCardRenderOptions,
 } from '../types/domain';
+import { calculateAssessmentMetrics } from '../lib/metrics';
 import {
   generatePetalStepPalette,
   getThemeCategoryHex,
@@ -73,74 +75,14 @@ function normalizeSingleScore(raw: number | undefined): number {
 }
 
 /**
- * 自包含核心数学指标计算（严格遵循 Spec §4.2 数学定义，零外部模块耦合）
+ * 球员卡评估指标计算（严格委托底层 calculateAssessmentMetrics，确保全站与导出海报圆融度 100% 同源一致）
  */
 export function computeCardAssessmentMetrics(
   scores: Record<string, number>,
-  abilities: readonly AbilityDefinition[] = DEFAULT_WHEEL_ABILITIES,
+  _abilities: readonly AbilityDefinition[] = DEFAULT_WHEEL_ABILITIES,
+  role: PlayerRole = '',
 ): AssessmentMetrics {
-  const orderedValues = abilities.map((ability) =>
-    normalizeSingleScore(scores[ability.id]),
-  );
-  const count = Math.max(1, orderedValues.length);
-  const rawTotal = orderedValues.reduce((acc, val) => acc + val, 0);
-  const rawMean = rawTotal / count;
-
-  const totalScore = Math.round(rawTotal * 10) / 10;
-  const averageScore = Math.round(rawMean * 10) / 10;
-  const ovrScore = Math.round(rawMean * 10);
-
-  // 计算 12 项总体标准差 sigma 并映射为圆融度 Balance %
-  let balanceScore = 0;
-  if (rawMean > 0) {
-    const variance =
-      orderedValues.reduce((acc, val) => {
-        const diff = val - rawMean;
-        return acc + diff * diff;
-      }, 0) / count;
-    const sigma = Math.sqrt(variance);
-    balanceScore = Math.round(clamp(1 - sigma / 3.5, 0, 1) * 100);
-  }
-
-  const categoryBuckets: Record<AbilityCategory, number[]> = {
-    athleticism: [],
-    awareness: [],
-    technique: [],
-    mind: [],
-  };
-
-  abilities.forEach((ability) => {
-    categoryBuckets[ability.category].push(
-      normalizeSingleScore(scores[ability.id]),
-    );
-  });
-
-  const calcMean = (arr: number[]): number =>
-    arr.length === 0 ? 0 : arr.reduce((a, b) => a + b, 0) / arr.length;
-
-  const athMean = calcMean(categoryBuckets.athleticism);
-  const awrMean = calcMean(categoryBuckets.awareness);
-  const tecMean = calcMean(categoryBuckets.technique);
-  const mntMean = calcMean(categoryBuckets.mind);
-
-  return {
-    totalScore,
-    averageScore,
-    ovrScore,
-    balanceScore,
-    categoryScores: {
-      athleticism: Math.round(athMean * 10) / 10,
-      awareness: Math.round(awrMean * 10) / 10,
-      technique: Math.round(tecMean * 10) / 10,
-      mind: Math.round(mntMean * 10) / 10,
-    },
-    pillarRatings: {
-      ATH: Math.round(athMean * 10),
-      AWR: Math.round(awrMean * 10),
-      TEC: Math.round(tecMean * 10),
-      MNT: Math.round(mntMean * 10),
-    },
-  };
+  return calculateAssessmentMetrics(scores, role);
 }
 
 /** 等待浏览器自定义字体就绪（附带超时兜底防止无头测试环境挂起） */
@@ -804,15 +746,31 @@ function drawWheelOnCanvas(
   ctx.restore();
 }
 
-/** 格式化主评分与四维评分数值文本（兼容 ovr-100 与 classic-10） */
+/** 格式化主评分与四维评分数值文本（兼容 sync-100、ovr-100 与 classic-10） */
 function formatPrimaryRating(
   metrics: AssessmentMetrics,
   scale: ScoreScaleMode,
-): { valueText: string; unitText: string } {
-  if (scale === 'ovr-100') {
-    return { valueText: String(metrics.ovrScore), unitText: 'OVR' };
+  language: LanguageCode = 'zh',
+): { valueText: string; unitText: string; captionText: string } {
+  if (scale === 'sync-100') {
+    return {
+      valueText: String(metrics.ovrScore),
+      unitText: 'SYNC',
+      captionText: language === 'zh' ? '理想契合' : 'SELF-SYNC',
+    };
   }
-  return { valueText: metrics.averageScore.toFixed(1), unitText: 'AVG' };
+  if (scale === 'ovr-100') {
+    return {
+      valueText: String(metrics.ovrScore),
+      unitText: 'OVR',
+      captionText: language === 'zh' ? '竞技总评' : 'OVERALL',
+    };
+  }
+  return {
+    valueText: metrics.averageScore.toFixed(1),
+    unitText: 'AVG',
+    captionText: language === 'zh' ? '平均得分' : 'AVERAGE',
+  };
 }
 
 function formatPillarValue(
@@ -821,7 +779,7 @@ function formatPillarValue(
   code: PillarCode,
   scale: ScoreScaleMode,
 ): string {
-  if (scale === 'ovr-100') {
+  if (scale === 'ovr-100' || scale === 'sync-100') {
     return String(metrics.pillarRatings[code]);
   }
   return metrics.categoryScores[category].toFixed(1);
@@ -887,10 +845,12 @@ function renderObsidianProTemplate(
   ctx.fillStyle = '#EDF1F7';
   ctx.fillText(nickname.slice(0, 14), infoX, 132);
 
+  let curHeaderX = infoX;
+
   // 角色胶囊徽章
   ctx.font = `700 18px ${FONT_MONO}`;
   const roleBadgeW = Math.max(96, ctx.measureText(roleText).width + 28);
-  traceRoundedRect(ctx, infoX, 148, roleBadgeW, 32, 8);
+  traceRoundedRect(ctx, curHeaderX, 148, roleBadgeW, 32, 8);
   ctx.fillStyle = 'rgba(88, 184, 172, 0.16)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(88, 184, 172, 0.45)';
@@ -899,25 +859,45 @@ function renderObsidianProTemplate(
   ctx.fillStyle = '#58B8AC';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(roleText, infoX + roleBadgeW / 2, 165);
+  ctx.fillText(roleText, curHeaderX + roleBadgeW / 2, 165);
+  curHeaderX += roleBadgeW + 12;
+
+  // 可选篇章铭牌（CH.1 · 初心校准）
+  if (options.chapterBadgeText?.trim()) {
+    const chapterText = options.chapterBadgeText.trim();
+    ctx.font = `600 15px ${FONT_EDITORIAL}`;
+    const chapterW = ctx.measureText(chapterText).width + 22;
+    traceRoundedRect(ctx, curHeaderX, 148, chapterW, 32, 8);
+    ctx.fillStyle = 'rgba(237, 241, 247, 0.08)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(237, 241, 247, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#EDF1F7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(chapterText, curHeaderX + chapterW / 2, 165);
+    curHeaderX += chapterW + 14;
+  }
 
   // 队名与圆融度副标
   ctx.textAlign = 'left';
-  ctx.font = `500 21px ${FONT_SANS}`;
+  ctx.textBaseline = 'middle';
+  ctx.font = `500 20px ${FONT_SANS}`;
   ctx.fillStyle = '#93A0B8';
   const balLabel =
     language === 'zh'
       ? `圆融度 ${metrics.balanceScore}%`
       : `BAL ${metrics.balanceScore}%`;
   ctx.fillText(
-    `${teamText.slice(0, 14)}  ·  ${balLabel}`,
-    infoX + roleBadgeW + 16,
+    `${teamText.slice(0, 12)}  ·  ${balLabel}`,
+    curHeaderX,
     165,
   );
   ctx.restore();
 
-  // 3. 顶部右区：巨幅等宽竞技大字（#背号 + OVR，或巨幅 OVR）
-  const primary = formatPrimaryRating(metrics, options.scoreScale);
+  // 3. 顶部右区：巨幅等宽竞技大字（#背号 + OVR/SYNC，或巨幅 OVR/SYNC）
+  const primary = formatPrimaryRating(metrics, options.scoreScale, language);
   ctx.save();
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'right';
@@ -926,18 +906,28 @@ function renderObsidianProTemplate(
     // 并列展示 #背号 与 主总评
     ctx.font = `700 84px ${FONT_MONO}`;
     ctx.fillStyle = '#EDF1F7';
-    ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 76, 152);
+    ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 76, 150);
     const ovrWidth = ctx.measureText(primary.valueText).width;
 
-    ctx.font = `700 22px ${FONT_MONO}`;
-    ctx.fillStyle = '#58B8AC';
-    ctx.fillText(primary.unitText, SHARE_CARD_WIDTH - 78, 182);
+    if (options.scoreScale === 'sync-100') {
+      ctx.font = `700 20px ${FONT_MONO}`;
+      ctx.fillStyle = '#58B8AC';
+      ctx.fillText('SYNC', SHARE_CARD_WIDTH - 78, 174);
+
+      ctx.font = `600 12px ${FONT_SANS}`;
+      ctx.fillStyle = '#93A0B8';
+      ctx.fillText(primary.captionText, SHARE_CARD_WIDTH - 78, 192);
+    } else {
+      ctx.font = `700 22px ${FONT_MONO}`;
+      ctx.fillStyle = '#58B8AC';
+      ctx.fillText(primary.unitText, SHARE_CARD_WIDTH - 78, 182);
+    }
 
     // 左侧背号分割线与 #背号
     const dividerX = SHARE_CARD_WIDTH - 76 - ovrWidth - 26;
     ctx.beginPath();
     ctx.moveTo(dividerX, 92);
-    ctx.lineTo(dividerX, 180);
+    ctx.lineTo(dividerX, 192);
     ctx.strokeStyle = 'rgba(237, 241, 247, 0.16)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
@@ -952,15 +942,25 @@ function renderObsidianProTemplate(
   } else {
     ctx.font = `700 94px ${FONT_MONO}`;
     ctx.fillStyle = '#EDF1F7';
-    ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 76, 156);
+    ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 76, 154);
 
-    ctx.font = `700 22px ${FONT_MONO}`;
-    ctx.fillStyle = '#58B8AC';
-    ctx.fillText(
-      `${primary.unitText} RATING`,
-      SHARE_CARD_WIDTH - 78,
-      186,
-    );
+    if (options.scoreScale === 'sync-100') {
+      ctx.font = `700 22px ${FONT_MONO}`;
+      ctx.fillStyle = '#58B8AC';
+      ctx.fillText('SYNC', SHARE_CARD_WIDTH - 78, 178);
+
+      ctx.font = `600 13px ${FONT_SANS}`;
+      ctx.fillStyle = '#93A0B8';
+      ctx.fillText(primary.captionText, SHARE_CARD_WIDTH - 78, 196);
+    } else {
+      ctx.font = `700 22px ${FONT_MONO}`;
+      ctx.fillStyle = '#58B8AC';
+      ctx.fillText(
+        `${primary.unitText} RATING`,
+        SHARE_CARD_WIDTH - 78,
+        186,
+      );
+    }
   }
   ctx.restore();
 
@@ -1199,23 +1199,54 @@ function renderEditorialPaperTemplate(
 
   ctx.font = `500 20px ${FONT_SANS}`;
   ctx.fillStyle = '#5A5E66';
-  ctx.fillText(`${teamText.slice(0, 16)}  ·  ${roleText}`, 186, 198);
+  const sublineText = `${teamText.slice(0, 14)}  ·  ${roleText}`;
+  ctx.fillText(sublineText, 186, 198);
+
+  // 可选篇章铭牌（CH.1 · 初心校准）
+  if (options.chapterBadgeText?.trim()) {
+    const chapterText = options.chapterBadgeText.trim();
+    const sublineW = ctx.measureText(sublineText).width;
+    const tagX = 186 + sublineW + 16;
+    ctx.font = `600 14px ${FONT_EDITORIAL}`;
+    const tagW = ctx.measureText(chapterText).width + 18;
+    traceRoundedRect(ctx, tagX, 178, tagW, 26, 6);
+    ctx.fillStyle = 'rgba(47, 80, 76, 0.08)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(47, 80, 76, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#2F504C';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(chapterText, tagX + tagW / 2, 191);
+  }
 
   // 右侧：主评分与圆融度 Balance % 双指标并置
-  const primary = formatPrimaryRating(metrics, options.scoreScale);
+  const primary = formatPrimaryRating(metrics, options.scoreScale, language);
   ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
   ctx.font = `700 62px ${FONT_MONO}`;
   ctx.fillStyle = '#17181A';
-  ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 246, 178);
+  ctx.fillText(primary.valueText, SHARE_CARD_WIDTH - 246, 174);
 
-  ctx.font = `700 17px ${FONT_MONO}`;
-  ctx.fillStyle = '#8C919C';
-  ctx.fillText(primary.unitText, SHARE_CARD_WIDTH - 248, 202);
+  if (options.scoreScale === 'sync-100') {
+    ctx.font = `700 16px ${FONT_MONO}`;
+    ctx.fillStyle = '#2F504C';
+    ctx.fillText('SYNC', SHARE_CARD_WIDTH - 248, 194);
+
+    ctx.font = `600 11px ${FONT_SANS}`;
+    ctx.fillStyle = '#7C828D';
+    ctx.fillText(primary.captionText, SHARE_CARD_WIDTH - 248, 208);
+  } else {
+    ctx.font = `700 17px ${FONT_MONO}`;
+    ctx.fillStyle = '#8C919C';
+    ctx.fillText(primary.unitText, SHARE_CARD_WIDTH - 248, 202);
+  }
 
   // 竖向细隔线
   ctx.beginPath();
   ctx.moveTo(SHARE_CARD_WIDTH - 220, 128);
-  ctx.lineTo(SHARE_CARD_WIDTH - 220, 204);
+  ctx.lineTo(SHARE_CARD_WIDTH - 220, 208);
   ctx.strokeStyle = 'rgba(23, 24, 26, 0.14)';
   ctx.lineWidth = 1;
   ctx.stroke();
@@ -1387,7 +1418,11 @@ function renderGrowthOverlayTemplate(
   const baselineRecord = options.comparisonAssessment ?? null;
   const baselineScores = baselineRecord?.scores ?? {};
   const baselineMetrics = baselineRecord
-    ? computeCardAssessmentMetrics(baselineScores, abilities)
+    ? computeCardAssessmentMetrics(
+        baselineScores,
+        abilities,
+        options.playerProfile.role,
+      )
     : currentMetrics;
 
   const profile = options.playerProfile;
@@ -1443,9 +1478,28 @@ function renderGrowthOverlayTemplate(
   ctx.textBaseline = 'middle';
   ctx.fillText(spanLabel, 76 + spanW / 2, 183);
 
-  // 右侧双净增减指标卡（OVR/AVG Delta + Balance % Delta）
-  const isOvr = options.scoreScale === 'ovr-100';
-  const primaryDelta = isOvr
+  // 可选篇章铭牌（CH.1 · 初心校准）
+  if (options.chapterBadgeText?.trim()) {
+    const chapterText = options.chapterBadgeText.trim();
+    ctx.font = `600 15px ${FONT_EDITORIAL}`;
+    const chapterW = ctx.measureText(chapterText).width + 24;
+    const chapX = 76 + spanW + 12;
+    traceRoundedRect(ctx, chapX, 166, chapterW, 34, 10);
+    ctx.fillStyle = 'rgba(88, 184, 172, 0.14)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(88, 184, 172, 0.4)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#58B8AC';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(chapterText, chapX + chapterW / 2, 183);
+  }
+
+  // 右侧双净增减指标卡（OVR/SYNC/AVG Delta + Balance % Delta）
+  const is100Scale =
+    options.scoreScale === 'ovr-100' || options.scoreScale === 'sync-100';
+  const primaryDelta = is100Scale
     ? currentMetrics.ovrScore - baselineMetrics.ovrScore
     : Number(
         (currentMetrics.averageScore - baselineMetrics.averageScore).toFixed(1),
@@ -1456,6 +1510,7 @@ function renderGrowthOverlayTemplate(
   const drawDeltaBadge = (
     rightX: number,
     label: string,
+    subLabel: string | null,
     mainValue: string,
     deltaVal: number,
     suffix = '',
@@ -1472,9 +1527,19 @@ function renderGrowthOverlayTemplate(
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    ctx.font = `600 16px ${FONT_MONO}`;
-    ctx.fillStyle = '#93A0B8';
-    ctx.fillText(label, leftX + cardW / 2, 114);
+    if (subLabel) {
+      ctx.font = `700 15px ${FONT_MONO}`;
+      ctx.fillStyle = '#58B8AC';
+      ctx.fillText(label, leftX + cardW / 2, 108);
+
+      ctx.font = `600 11px ${FONT_SANS}`;
+      ctx.fillStyle = '#93A0B8';
+      ctx.fillText(subLabel, leftX + cardW / 2, 122);
+    } else {
+      ctx.font = `600 16px ${FONT_MONO}`;
+      ctx.fillStyle = '#93A0B8';
+      ctx.fillText(label, leftX + cardW / 2, 114);
+    }
 
     ctx.font = `700 40px ${FONT_MONO}`;
     ctx.fillStyle = '#EDF1F7';
@@ -1491,10 +1556,12 @@ function renderGrowthOverlayTemplate(
   const primaryFormatted = formatPrimaryRating(
     currentMetrics,
     options.scoreScale,
+    language,
   );
   drawDeltaBadge(
     SHARE_CARD_WIDTH - 76,
     language === 'zh' ? '圆融度 BAL' : 'BALANCE',
+    null,
     `${currentMetrics.balanceScore}%`,
     balanceDelta,
     '%',
@@ -1502,6 +1569,7 @@ function renderGrowthOverlayTemplate(
   drawDeltaBadge(
     SHARE_CARD_WIDTH - 288,
     primaryFormatted.unitText,
+    options.scoreScale === 'sync-100' ? primaryFormatted.captionText : null,
     primaryFormatted.valueText,
     primaryDelta,
   );
@@ -1712,6 +1780,7 @@ export async function renderShareCardToCanvas(
   const metrics = computeCardAssessmentMetrics(
     options.assessment.scores,
     abilities,
+    options.playerProfile.role,
   );
 
   ctx.clearRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);

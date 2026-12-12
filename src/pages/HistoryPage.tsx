@@ -38,6 +38,7 @@ export function HistoryPage() {
     openShareStudio,
     openAssessStudio,
     deleteAssessment,
+    playerProfile,
   } = useApp();
 
   const isZh = preferences.language === 'zh';
@@ -125,7 +126,7 @@ export function HistoryPage() {
     return (
       <div className="space-y-4 max-w-4xl mx-auto">
         {assessments.map((record) => {
-          const metrics = calculateAssessmentMetrics(record.scores);
+          const metrics = calculateAssessmentMetrics(record.scores, playerProfile.role);
           const isExpanded = expandedId === record.id;
           const isConfirming = confirmDeleteId === record.id;
           const dateStr = new Date(record.createdAt).toLocaleDateString(
@@ -157,6 +158,9 @@ export function HistoryPage() {
                         <Calendar className="w-3.5 h-3.5 mr-1 inline" />
                         {dateStr}
                       </span>
+                      <span className="text-xs px-2 py-0.5 rounded-full font-mono font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                        Ch.{record.chapterNumber ?? 1}
+                      </span>
                       <span
                         className={`text-xs px-2 py-0.5 rounded-full font-mono font-medium ${
                           record.type === 'deep'
@@ -168,6 +172,11 @@ export function HistoryPage() {
                           ? isZh ? '深度复盘' : 'Deep'
                           : isZh ? '快速校准' : 'Quick'}
                       </span>
+                      {record.isBlindAssessed && (
+                        <span className="text-xs px-2 py-0.5 rounded-full font-mono font-medium bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                          净心盲评
+                        </span>
+                      )}
                     </div>
 
                     {/* 判词或总体感受摘要 */}
@@ -266,8 +275,30 @@ export function HistoryPage() {
 
               {/* 展开的 12 项能力得分与随笔手记 */}
               {isExpanded && (
-                <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
-                  {ABILITIES.map((ability) => {
+                <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-4">
+                  {(record.socraticQuestion || record.socraticReply || record.coachFollowUp) && (
+                    <div className="p-3 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-500/20 rounded-xl space-y-2">
+                      {record.socraticQuestion && (
+                        <div className="text-xs">
+                          <span className="font-bold text-amber-700 dark:text-amber-500">教练追问：</span>
+                          <span className="text-[var(--text-primary)]">{record.socraticQuestion}</span>
+                        </div>
+                      )}
+                      {record.socraticReply && (
+                        <div className="text-xs pl-3 border-l-2 border-amber-500/30 text-[var(--text-secondary)] italic">
+                          "{record.socraticReply}"
+                        </div>
+                      )}
+                      {record.coachFollowUp && (
+                        <div className="text-xs">
+                          <span className="font-bold text-emerald-600 dark:text-emerald-500">教练回响：</span>
+                          <span className="text-[var(--text-primary)]">{record.coachFollowUp}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+                    {ABILITIES.map((ability) => {
                     const score = record.scores[ability.id] ?? 0;
                     const note = record.notes[ability.id];
 
@@ -296,6 +327,7 @@ export function HistoryPage() {
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </div>
@@ -312,7 +344,7 @@ export function HistoryPage() {
       assessments.find((a) => a.id === baselineId) ??
       (assessments[1] ?? assessments[0]!);
 
-    const comparison = compareAssessments(current, baseline);
+    const comparison = compareAssessments(current, baseline, playerProfile.role);
 
     return (
       <div className="max-w-4xl mx-auto space-y-6">
@@ -331,7 +363,7 @@ export function HistoryPage() {
                 <option key={a.id} value={a.id}>
                   {new Date(a.createdAt).toLocaleDateString(isZh ? 'zh-CN' : 'en-US')} (
                   {a.type === 'deep' ? 'Deep' : 'Quick'} - OVR{' '}
-                  {calculateAssessmentMetrics(a.scores).ovrScore})
+                  {calculateAssessmentMetrics(a.scores, playerProfile.role).ovrScore})
                 </option>
               ))}
             </select>
@@ -350,12 +382,24 @@ export function HistoryPage() {
                 <option key={a.id} value={a.id}>
                   {new Date(a.createdAt).toLocaleDateString(isZh ? 'zh-CN' : 'en-US')} (
                   {a.type === 'deep' ? 'Deep' : 'Quick'} - OVR{' '}
-                  {calculateAssessmentMetrics(a.scores).ovrScore})
+                  {calculateAssessmentMetrics(a.scores, playerProfile.role).ovrScore})
                 </option>
               ))}
             </select>
           </div>
         </div>
+
+        {comparison.isHorizonShift && (
+          <div className="p-4 bg-amber-50 dark:bg-amber-950/20 border border-amber-500/30 rounded-2xl flex items-start gap-3">
+            <Sparkles className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <h4 className="text-sm font-bold text-amber-800 dark:text-amber-500">标尺升维 · 篇章跃迁</h4>
+              <p className="text-xs text-amber-700/80 dark:text-amber-400/80 mt-1 leading-relaxed">
+                当前评估与基准评估跨越了不同的理想篇章。部分能力的得分下降可能并非实力退步，而是因为你采用了更高标准的 10 分理想态进行自我校准。
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* 双轮同盘叠影主渲染区 */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
@@ -608,14 +652,14 @@ export function HistoryPage() {
         key: 'overall',
         label: isZh ? '总均分 (0-10)' : 'Overall Avg',
         color: isDark ? '#58B8AC' : '#2F504C',
-        values: trendPoints.map((p) => calculateAssessmentMetrics(p.scores).averageScore),
+        values: trendPoints.map((p) => calculateAssessmentMetrics(p.scores, playerProfile.role).averageScore),
       });
     } else if (trendDim === 'balance') {
       seriesList.push({
         key: 'balance',
         label: isZh ? '圆融度 Balance % (0-100)' : 'Balance %',
         color: '#4CC39A',
-        values: trendPoints.map((p) => calculateAssessmentMetrics(p.scores).balanceScore),
+        values: trendPoints.map((p) => calculateAssessmentMetrics(p.scores, playerProfile.role).balanceScore),
       });
     } else if (trendDim === 'categories') {
       // 身体、意识、技术、心灵四大维度均分（严格 0~10）
@@ -625,7 +669,7 @@ export function HistoryPage() {
           label: isZh ? '身体 ATH' : 'Athleticism',
           color: currentRadarTheme.athleticismColor,
           values: trendPoints.map(
-            (p) => calculateAssessmentMetrics(p.scores).categoryScores.athleticism,
+            (p) => calculateAssessmentMetrics(p.scores, playerProfile.role).categoryScores.athleticism,
           ),
         },
         {
@@ -633,7 +677,7 @@ export function HistoryPage() {
           label: isZh ? '意识 AWR' : 'Awareness',
           color: currentRadarTheme.awarenessColor,
           values: trendPoints.map(
-            (p) => calculateAssessmentMetrics(p.scores).categoryScores.awareness,
+            (p) => calculateAssessmentMetrics(p.scores, playerProfile.role).categoryScores.awareness,
           ),
         },
         {
@@ -641,7 +685,7 @@ export function HistoryPage() {
           label: isZh ? '技术 TEC' : 'Technique',
           color: currentRadarTheme.techniqueColor,
           values: trendPoints.map(
-            (p) => calculateAssessmentMetrics(p.scores).categoryScores.technique,
+            (p) => calculateAssessmentMetrics(p.scores, playerProfile.role).categoryScores.technique,
           ),
         },
         {
@@ -649,7 +693,7 @@ export function HistoryPage() {
           label: isZh ? '心灵 MNT' : 'Mind',
           color: currentRadarTheme.mindColor,
           values: trendPoints.map(
-            (p) => calculateAssessmentMetrics(p.scores).categoryScores.mind,
+            (p) => calculateAssessmentMetrics(p.scores, playerProfile.role).categoryScores.mind,
           ),
         },
       );
@@ -807,24 +851,50 @@ export function HistoryPage() {
               );
             })}
 
-            {/* X 轴日期刻度 */}
+            {/* X 轴日期刻度与篇章虚线 */}
             {trendPoints.map((point, idx) => {
               const xPos = getX(idx);
               const dateText = new Date(point.createdAt).toLocaleDateString(
                 isZh ? 'zh-CN' : 'en-US',
                 { month: 'numeric', day: 'numeric' },
               );
+              const isChapterStart = idx > 0 && point.chapterNumber !== trendPoints[idx - 1]!.chapterNumber;
               return (
-                <text
-                  key={point.id}
-                  x={xPos}
-                  y={chartHeight - 12}
-                  textAnchor="middle"
-                  fill="var(--text-muted)"
-                  fontSize="10"
-                >
-                  {dateText}
-                </text>
+                <g key={point.id}>
+                  {isChapterStart && (
+                    <>
+                      <line
+                        x1={xPos}
+                        y1={paddingTop}
+                        x2={xPos}
+                        y2={chartHeight - paddingBottom}
+                        stroke="var(--brand-accent)"
+                        strokeDasharray="4 4"
+                        strokeWidth="1.5"
+                        opacity="0.5"
+                      />
+                      <text
+                        x={xPos}
+                        y={paddingTop - 6}
+                        textAnchor="middle"
+                        fill="var(--brand-accent)"
+                        fontSize="10"
+                        fontWeight="bold"
+                      >
+                        Ch.{point.chapterNumber}
+                      </text>
+                    </>
+                  )}
+                  <text
+                    x={xPos}
+                    y={chartHeight - 12}
+                    textAnchor="middle"
+                    fill="var(--text-muted)"
+                    fontSize="10"
+                  >
+                    {dateText}
+                  </text>
+                </g>
               );
             })}
 

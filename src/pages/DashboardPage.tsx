@@ -3,11 +3,16 @@ import { motion } from 'motion/react';
 import {
   BookOpen,
   Calendar,
+  Check,
   Compass,
+  Edit3,
   Eye,
+  EyeOff,
+  Flag,
   Hexagon,
   Layers,
   Palette,
+  Plus,
   PlusCircle,
   Share2,
   SlidersHorizontal,
@@ -69,8 +74,10 @@ function renderDeltaBadge(delta: number, suffix = '') {
 
 /**
  * 图腾仪表盘主页（DashboardPage）
- * 空状态温和邀请首次正念评估；有数据态采用「昼省 · 夜芒」非对称 Bento 布局：
- * 主图腾十二边形轮 + 核心指标三联卡 + 本周期微焦点追踪 + 四维能力舱 + AI 教练复盘。
+ * v3 升级特性：
+ * 1. 顶部当前理想篇章（Chapter N）快捷胶囊（点击前往 /goals）与净心盲评印记；
+ * 2. 传入 playerProfile.role 计算非对称角色感知圆融度，并温和浮现结构性待补强项（不制造焦虑）；
+ * 3. 「本周期场上微契约（Micro-Pacts）」支持行内编辑场景触发微动作 + 10 秒草地脉冲随记闭环。
  */
 export function DashboardPage() {
   const {
@@ -83,8 +90,15 @@ export function DashboardPage() {
     allRadarThemes,
     currentRadarTheme,
     selectRadarTheme,
+    playerProfile,
+    currentChapter,
     activeMicroFocusIds,
+    activeMicroPacts,
     toggleMicroFocusId,
+    updateMicroPactCue,
+    fieldPulses,
+    addFieldPulse,
+    deleteFieldPulse,
     getGoalDescriptions,
     openAssessStudio,
     openShareStudio,
@@ -103,22 +117,36 @@ export function DashboardPage() {
     useState<boolean>(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
 
+  // 微契约行内编辑状态
+  const [editingPactId, setEditingPactId] = useState<AbilityId | null>(null);
+  const [pactCueDraft, setPactCueDraft] = useState<string>('');
+
+  // 10 秒草地脉冲折叠输入框状态
+  const [openPulseAbilityId, setOpenPulseAbilityId] =
+    useState<AbilityId | null>(null);
+  const [pulseDraftMap, setPulseDraftMap] = useState<Record<string, string>>(
+    {},
+  );
+
   const emptyZeroScores = useMemo(() => createEmptyScores(0), []);
 
-  // 计算最新与上一次评估的派生数学指标
+  // 计算最新与上一次评估的角色感知核心指标
   const latestMetrics = useMemo(
     () =>
       latestAssessment
-        ? calculateAssessmentMetrics(latestAssessment.scores)
+        ? calculateAssessmentMetrics(latestAssessment.scores, playerProfile.role)
         : null,
-    [latestAssessment],
+    [latestAssessment, playerProfile.role],
   );
   const prevMetrics = useMemo(
     () =>
       previousAssessment
-        ? calculateAssessmentMetrics(previousAssessment.scores)
+        ? calculateAssessmentMetrics(
+            previousAssessment.scores,
+            playerProfile.role,
+          )
         : null,
-    [previousAssessment],
+    [previousAssessment, playerProfile.role],
   );
 
   // 判断是否需要浮现深度正念复盘温和提醒卡片
@@ -138,6 +166,26 @@ export function DashboardPage() {
     preferences.dismissedRecalibrationAssessmentId,
   ]);
 
+  // 保存微契约动作编辑
+  const handleSavePactCue = async (abilityId: AbilityId): Promise<void> => {
+    await updateMicroPactCue(abilityId, pactCueDraft);
+    setEditingPactId(null);
+    setPactCueDraft('');
+  };
+
+  // 快速提交一条 10 秒草地脉冲体感随记
+  const handleSubmitFieldPulse = async (
+    abilityId: AbilityId,
+  ): Promise<void> => {
+    const rawText = pulseDraftMap[abilityId]?.trim() ?? '';
+    if (!rawText) {
+      return;
+    }
+    await addFieldPulse(abilityId, rawText);
+    setPulseDraftMap((prev) => ({ ...prev, [abilityId]: '' }));
+    setOpenPulseAbilityId(null);
+  };
+
   // ==================== 1. 空状态：呼吸微动的正十二边形空轮 ====================
   if (!latestAssessment || !latestMetrics) {
     return (
@@ -156,16 +204,34 @@ export function DashboardPage() {
           />
         </motion.div>
 
-        <span
-          className="mb-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            color: 'var(--brand-accent)',
-          }}
-        >
-          <Hexagon size={13} strokeWidth={1.75} />
-          <span>{t('brandSlogan')}</span>
-        </span>
+        <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              color: 'var(--brand-accent)',
+            }}
+          >
+            <Hexagon size={13} strokeWidth={1.75} />
+            <span>{t('brandSlogan')}</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => navigate('goals')}
+            className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Flag size={12} strokeWidth={1.75} />
+            <span>
+              Chapter {currentChapter.chapterNumber} · {currentChapter.title}
+            </span>
+          </button>
+        </div>
 
         <h1 className="font-editorial mb-4 text-2xl sm:text-3xl font-normal leading-snug text-[var(--text-primary)]">
           {t('dashboardEmptyTitle')}
@@ -284,10 +350,10 @@ export function DashboardPage() {
         </motion.div>
       )}
 
-      {/* 顶部工作室标题与快捷评估/分享动作栏 */}
+      {/* 顶部工作室标题、当前篇章徽章、盲评印记与快捷评估/分享动作栏 */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+          <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1">
               <Calendar size={13} strokeWidth={1.75} />
               <span className="font-mono-tabular">{formattedDate}</span>
@@ -304,6 +370,39 @@ export function DashboardPage() {
                 ? t('dashboardDeepAssess')
                 : t('dashboardQuickAssess')}
             </span>
+
+            {/* 当前理想篇章胶囊按钮（点击前往 /goals 管理篇章与预设） */}
+            <button
+              type="button"
+              onClick={() => navigate('goals')}
+              title={t('chapterCurrentTitle')}
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors hover:opacity-90"
+              style={{
+                borderColor: 'var(--brand-accent)',
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--brand-accent)',
+              }}
+            >
+              <Flag size={11} strokeWidth={1.75} />
+              <span>
+                Chapter {currentChapter.chapterNumber} · {currentChapter.title}
+              </span>
+            </button>
+
+            {/* 净心盲评完成印记 */}
+            {latestAssessment.isBlindAssessed && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <EyeOff size={11} strokeWidth={1.75} />
+                <span>{t('assessBlindBadge')}</span>
+              </span>
+            )}
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             {t('appTitle')}
@@ -322,6 +421,20 @@ export function DashboardPage() {
           >
             <SlidersHorizontal size={15} strokeWidth={1.75} />
             <span>{t('dashboardQuickAssess')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openAssessStudio({ forceStages: true })}
+            className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium transition-colors"
+            style={{
+              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Sparkles size={14} strokeWidth={1.75} />
+            <span>{t('dashboardDeepAssess')}</span>
           </button>
 
           <button
@@ -383,9 +496,7 @@ export function DashboardPage() {
               </button>
 
               {isThemeMenuOpen && (
-                <div
-                  className="surface-elevated absolute left-0 top-10 z-30 max-h-72 w-64 overflow-y-auto rounded-xl p-2 shadow-lg"
-                >
+                <div className="surface-elevated absolute left-0 top-10 z-30 max-h-72 w-64 overflow-y-auto rounded-xl p-2 shadow-lg">
                   {allRadarThemes.map((th) => {
                     const active = th.id === currentRadarTheme.id;
                     return (
@@ -570,7 +681,7 @@ export function DashboardPage() {
                   style={{ backgroundColor: 'var(--bg-surface)' }}
                 >
                   <span className="font-mono-tabular block text-[11px] font-semibold text-[var(--brand-accent)]">
-                    {lang === 'zh' ? '10 分理想巅峰态' : '10-Pt Ideal Vision'}
+                    {lang === 'zh' ? '10 分理想心境态' : '10-Pt Chapter Horizon'}
                   </span>
                   <span className="mt-0.5 block text-[var(--text-primary)]">
                     {selectedGoals[10]}
@@ -579,7 +690,10 @@ export function DashboardPage() {
               </div>
 
               {selectedNote && (
-                <p className="font-editorial mt-2.5 border-t pt-2 text-xs sm:text-sm text-[var(--text-primary)]" style={{ borderColor: 'var(--border-subtle)' }}>
+                <p
+                  className="font-editorial mt-2.5 border-t pt-2 text-xs sm:text-sm text-[var(--text-primary)]"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
                   “{selectedNote}”
                 </p>
               )}
@@ -593,73 +707,119 @@ export function DashboardPage() {
           )}
         </div>
 
-        {/* 右栏（5 列）：核心指标三联卡 + 本周期微焦点 + 四维能力舱 */}
+        {/* 右栏（5 列）：核心指标三联卡 + 结构性短板温和提示 + 本周期场上微契约与草地脉冲 + 四维能力舱 */}
         <div className="flex flex-col gap-6 lg:col-span-5">
           {/* 1. 核心指标三联卡 */}
-          <div className="grid grid-cols-3 gap-3">
-            {/* 总均分 & OVR */}
-            <div className="surface-card p-4">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('dashboardMetricAvg')}
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              {/* 总均分 & SYNC */}
+              <div className="surface-card p-4">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  {t('dashboardMetricAvg')}
+                </div>
+                <div className="font-mono-tabular mt-1.5 text-2xl font-bold text-[var(--text-primary)]">
+                  {latestMetrics.averageScore.toFixed(1)}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    SYNC {latestMetrics.ovrScore}
+                  </span>
+                  {prevMetrics &&
+                    renderDeltaBadge(
+                      latestMetrics.averageScore - prevMetrics.averageScore,
+                    )}
+                </div>
               </div>
-              <div className="font-mono-tabular mt-1.5 text-2xl font-bold text-[var(--text-primary)]">
-                {latestMetrics.averageScore.toFixed(1)}
+
+              {/* 非对称角色感知圆融度 Balance % */}
+              <div className="surface-card p-4">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  {t('dashboardMetricBalance')}
+                </div>
+                <div
+                  className="font-mono-tabular mt-1.5 text-2xl font-bold"
+                  style={{ color: 'var(--brand-accent)' }}
+                >
+                  {latestMetrics.balanceScore}%
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-1">
+                  <span className="truncate text-[11px] text-[var(--text-muted)]">
+                    {playerProfile.role
+                      ? playerProfile.role
+                      : lang === 'zh'
+                        ? '均衡指数'
+                        : 'Harmony'}
+                  </span>
+                  {prevMetrics &&
+                    renderDeltaBadge(
+                      latestMetrics.balanceScore - prevMetrics.balanceScore,
+                      '%',
+                    )}
+                </div>
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                  OVR {latestMetrics.ovrScore}
-                </span>
-                {prevMetrics &&
-                  renderDeltaBadge(
-                    latestMetrics.averageScore - prevMetrics.averageScore,
-                  )}
+
+              {/* 12 项总分 */}
+              <div className="surface-card p-4">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  {t('dashboardMetricTotal')}
+                </div>
+                <div className="font-mono-tabular mt-1.5 text-2xl font-bold text-[var(--text-primary)]">
+                  {latestMetrics.totalScore.toFixed(1)}
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-1">
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    / 120
+                  </span>
+                  {prevMetrics &&
+                    renderDeltaBadge(
+                      latestMetrics.totalScore - prevMetrics.totalScore,
+                    )}
+                </div>
               </div>
             </div>
 
-            {/* 圆融度 Balance % */}
-            <div className="surface-card p-4">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('dashboardMetricBalance')}
-              </div>
+            {/* 结构性凹陷温和留意条（无焦虑红警，练出长板绝不扣分） */}
+            {latestMetrics.structuralDents.length > 0 && (
               <div
-                className="font-mono-tabular mt-1.5 text-2xl font-bold"
-                style={{ color: 'var(--brand-accent)' }}
+                className="surface-card rounded-xl px-4 py-3 space-y-1.5"
+                style={{ borderLeft: '2px solid var(--brand-accent)' }}
               >
-                {latestMetrics.balanceScore}%
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    {t('dashboardStructuralDentHint')}：
+                  </span>
+                  {latestMetrics.structuralDents.map((dentId) => {
+                    const dentMeta = ABILITY_MAP[dentId];
+                    const dentScore = latestAssessment.scores[dentId] ?? 0;
+                    return (
+                      <button
+                        key={dentId}
+                        type="button"
+                        onClick={() => setSelectedAbilityId(dentId)}
+                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <span>
+                          {lang === 'zh' ? dentMeta.nameZh : dentMeta.nameEn}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                          {dentScore.toFixed(1)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {t('dashboardBalanceRoleHint')}
+                </p>
               </div>
-              <div className="mt-1.5 flex items-center justify-between gap-1">
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  {lang === 'zh' ? '均衡指数' : 'Harmony'}
-                </span>
-                {prevMetrics &&
-                  renderDeltaBadge(
-                    latestMetrics.balanceScore - prevMetrics.balanceScore,
-                    '%',
-                  )}
-              </div>
-            </div>
-
-            {/* 12项总分 */}
-            <div className="surface-card p-4">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('dashboardMetricTotal')}
-              </div>
-              <div className="font-mono-tabular mt-1.5 text-2xl font-bold text-[var(--text-primary)]">
-                {latestMetrics.totalScore.toFixed(1)}
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-1">
-                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                  / 120
-                </span>
-                {prevMetrics &&
-                  renderDeltaBadge(
-                    latestMetrics.totalScore - prevMetrics.totalScore,
-                  )}
-              </div>
-            </div>
+            )}
           </div>
 
-          {/* 2. 本周期微焦点追踪卡（1~3 项） */}
+          {/* 2. 本周期场上微契约（Micro-Pacts）与 10 秒草地脉冲闭环 */}
           <div className="surface-card p-5 space-y-3.5">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -670,14 +830,14 @@ export function DashboardPage() {
                     style={{ color: 'var(--brand-accent)' }}
                   />
                   <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    {t('dashboardMicroFocusTitle')}
+                    {t('dashboardMicroPactTitle')}
                   </h2>
                   <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
-                    ({activeMicroFocusIds.length}/3)
+                    ({activeMicroPacts.length}/3)
                   </span>
                 </div>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  {t('dashboardMicroFocusDesc')}
+                  {t('dashboardMicroPactDesc')}
                 </p>
               </div>
 
@@ -696,7 +856,7 @@ export function DashboardPage() {
                 {isPickingMicroFocus
                   ? t('close')
                   : lang === 'zh'
-                    ? '调整焦点'
+                    ? '调整契约'
                     : 'Customize'}
               </button>
             </div>
@@ -740,37 +900,249 @@ export function DashboardPage() {
               </div>
             )}
 
-            {activeMicroFocusIds.length === 0 ? (
+            {activeMicroPacts.length === 0 ? (
               <div
                 className="rounded-xl border border-dashed p-4 text-center text-xs text-[var(--text-muted)]"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
-                {t('dashboardMicroFocusEmpty')}
+                {t('dashboardMicroPactEmpty')}
               </div>
             ) : (
-              <div className="space-y-2.5">
-                {activeMicroFocusIds.map((id) => {
+              <div className="space-y-3">
+                {activeMicroPacts.map((pact) => {
+                  const id = pact.abilityId;
                   const ability = ABILITY_MAP[id];
                   const score = latestAssessment.scores[id] ?? 0;
                   const idealText = getGoalDescriptions(id)[10];
+                  const isEditingCue = editingPactId === id;
+                  const isPulseOpen = openPulseAbilityId === id;
+                  const pulseDraft = pulseDraftMap[id] ?? '';
+                  const abilityPulses = fieldPulses
+                    .filter((item) => item.abilityId === id)
+                    .slice(0, 2);
+
                   return (
                     <div
                       key={id}
-                      onClick={() => setSelectedAbilityId(id)}
-                      className="cursor-pointer rounded-xl p-3 transition-colors"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                      className="rounded-xl border p-3.5 space-y-2.5 transition-colors"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
                     >
-                      <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-primary)]">
-                        <span>
-                          ◆ {lang === 'zh' ? ability.nameZh : ability.nameEn}
-                        </span>
-                        <span className="font-mono-tabular text-[var(--brand-accent)]">
+                      {/* 能力标题行与当前分 → 10分理想态 */}
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAbilityId(id)}
+                          className="inline-flex items-center gap-1.5 text-left text-xs font-semibold text-[var(--text-primary)] hover:opacity-85"
+                        >
+                          <span
+                            className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold text-white"
+                            style={{
+                              backgroundColor: getCategoryColorFromTheme(
+                                currentRadarTheme,
+                                ability.category,
+                              ),
+                            }}
+                          >
+                            {ability.pillar}
+                          </span>
+                          <span>
+                            {lang === 'zh' ? ability.nameZh : ability.nameEn}
+                          </span>
+                        </button>
+
+                        <span className="font-mono-tabular text-xs font-semibold text-[var(--brand-accent)]">
                           {score.toFixed(1)} → 10.0
                         </span>
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+
+                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
                         {idealText}
                       </p>
+
+                      {/* 场景触发微动作（点击即可行内编辑） */}
+                      {isEditingCue ? (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={2}
+                            value={pactCueDraft}
+                            onChange={(e) => setPactCueDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void handleSavePactCue(id);
+                              } else if (e.key === 'Escape') {
+                                setEditingPactId(null);
+                              }
+                            }}
+                            placeholder={t('microPactCuePlaceholder')}
+                            className="font-editorial w-full rounded-lg border p-2.5 text-xs sm:text-sm outline-none"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--brand-accent)',
+                              color: 'var(--text-primary)',
+                            }}
+                            autoFocus
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleSavePactCue(id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                              style={{
+                                backgroundColor: 'var(--brand-accent)',
+                                color: 'var(--bg-surface)',
+                              }}
+                            >
+                              <Check size={12} strokeWidth={2} />
+                              <span>{t('save')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPactId(null)}
+                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              <X size={12} strokeWidth={1.75} />
+                              <span>{t('cancel')}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          onClick={() => {
+                            setEditingPactId(id);
+                            setPactCueDraft(pact.cueAndAction);
+                          }}
+                          title={t('edit')}
+                          className="group cursor-pointer rounded-lg border p-2.5 transition-colors"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)]">
+                            <span>{t('microPactCueLabel')}</span>
+                            <span className="inline-flex items-center gap-0.5 opacity-80 group-hover:text-[var(--brand-accent)]">
+                              <Edit3 size={11} strokeWidth={1.75} />
+                              <span>{t('edit')}</span>
+                            </span>
+                          </div>
+                          <p className="font-editorial text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+                            {pact.cueAndAction}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* 10 秒草地脉冲体感随记列表与快捷折叠输入条 */}
+                      <div className="space-y-1.5 pt-0.5">
+                        {abilityPulses.length > 0 && (
+                          <div className="space-y-1">
+                            {abilityPulses.map((pulse) => (
+                              <div
+                                key={pulse.id}
+                                className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+                                style={{ backgroundColor: 'var(--bg-canvas)' }}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <span className="font-mono-tabular mr-1.5 text-[10px] text-[var(--text-muted)]">
+                                    {new Date(
+                                      pulse.createdAt,
+                                    ).toLocaleDateString(
+                                      lang === 'zh' ? 'zh-CN' : 'en-US',
+                                      { month: 'short', day: 'numeric' },
+                                    )}
+                                  </span>
+                                  <span className="text-[var(--text-secondary)] break-words">
+                                    {pulse.note}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void deleteFieldPulse(pulse.id);
+                                  }}
+                                  aria-label={t('delete')}
+                                  className="shrink-0 p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                >
+                                  <X size={12} strokeWidth={1.75} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {isPulseOpen ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={pulseDraft}
+                              onChange={(e) =>
+                                setPulseDraftMap((prev) => ({
+                                  ...prev,
+                                  [id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSubmitFieldPulse(id);
+                                } else if (e.key === 'Escape') {
+                                  setOpenPulseAbilityId(null);
+                                }
+                              }}
+                              placeholder={t('fieldPulseInputPlaceholder')}
+                              className="min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--text-primary)',
+                              }}
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              disabled={!pulseDraft.trim()}
+                              onClick={() => {
+                                void handleSubmitFieldPulse(id);
+                              }}
+                              className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold disabled:opacity-45"
+                              style={{
+                                backgroundColor: 'var(--brand-accent)',
+                                color: 'var(--bg-surface)',
+                              }}
+                            >
+                              {t('fieldPulseSaveButton')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOpenPulseAbilityId(null)}
+                              className="shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              <X size={13} strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setOpenPulseAbilityId(id)}
+                            className="inline-flex items-center gap-1 text-xs font-medium transition-opacity hover:opacity-85"
+                            style={{ color: 'var(--brand-accent)' }}
+                          >
+                            <Plus size={12} strokeWidth={2} />
+                            <span>
+                              {t('fieldPulseAddTrigger').replace(/^\+\s*/, '')}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -882,7 +1254,7 @@ export function DashboardPage() {
         </div>
       )}
 
-      {/* AI 教练复盘与一句判词闭环区 */}
+      {/* AI 教练复盘、苏格拉底灵魂一问与微契约提案闭环区 */}
       <AiCoachPanel
         assessment={latestAssessment}
         comparisonAssessment={previousAssessment}

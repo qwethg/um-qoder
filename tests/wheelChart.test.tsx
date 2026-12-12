@@ -74,7 +74,7 @@ describe('UltimateWheelChart - 正十二边形交互式 SVG 飞盘之轮组件',
 
     // 外圈中文能力名与等宽分值均正常渲染
     expect(screen.getByText('跑跳')).toBeInTheDocument();
-    expect(screen.getByText('接盘/读盘')).toBeInTheDocument();
+    expect(screen.getByText('接盘与读盘')).toBeInTheDocument();
     expect(screen.getByText('7.5')).toBeInTheDocument();
     expect(screen.getByText('10.0')).toBeInTheDocument();
   });

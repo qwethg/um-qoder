@@ -4,6 +4,10 @@ import type {
   AssessmentRecord,
   GoalSettingRecord,
   ParsedAiCoachOutput,
+  PlayerProfile,
+  HorizonChapter,
+  MicroPact,
+  FieldPulseNote,
 } from '../types/domain';
 import { ABILITIES } from '../constants/abilities';
 import {
@@ -32,6 +36,11 @@ export interface StreamAiCoachOptions {
   signal?: AbortSignal;
   /** 流式增量内容回调 (accumulatedText: 累计全文, newChunk: 本次微切片) */
   onChunk?: (accumulatedText: string, newChunk: string) => void;
+  playerProfile?: PlayerProfile;
+  currentChapter?: HorizonChapter;
+  recentAssessments?: AssessmentRecord[];
+  activeMicroPacts?: MicroPact[];
+  recentFieldPulses?: FieldPulseNote[];
 }
 
 /**
@@ -79,8 +88,13 @@ function buildCoachUserPrompt(
   assessment: AssessmentRecord,
   goalSettings: GoalSettingRecord[] = [],
   comparisonAssessment?: AssessmentRecord | null,
+  playerProfile?: PlayerProfile,
+  currentChapter?: HorizonChapter,
+  recentAssessments?: AssessmentRecord[],
+  activeMicroPacts?: MicroPact[],
+  recentFieldPulses?: FieldPulseNote[],
 ): string {
-  const metrics = calculateAssessmentMetrics(assessment.scores);
+  const metrics = calculateAssessmentMetrics(assessment.scores, playerProfile?.role);
   const goalMap = new Map<string, GoalSettingRecord>();
   for (const g of goalSettings) {
     goalMap.set(g.abilityId, g);
@@ -90,34 +104,46 @@ function buildCoachUserPrompt(
     '## 选手自我评估基础信息',
     `- 评估类型: ${assessment.type === 'deep' ? '深度正念复盘 (Deep)' : '日常快速校准 (Quick)'}`,
     `- 评估时间: ${assessment.createdAt}`,
+  ];
+  if (currentChapter) {
+    lines.push(`- 理想篇章: Chapter ${currentChapter.chapterNumber} - ${currentChapter.title}`);
+  }
+  lines.push(
+    `- 场上角色: ${playerProfile?.role || '无明确角色'}`,
     `- 12项总分: ${metrics.totalScore} / 120 (保留1位小数)`,
     `- 12项总均分: ${metrics.averageScore} / 10`,
     `- 球员卡竞技总评 OVR: ${metrics.ovrScore} / 100`,
     `- 圆融度 Balance %: ${metrics.balanceScore}%`,
+    `- 结构性短板(凹陷): ${metrics.structuralDents?.join(', ') || '无'}`,
     `- 四大维度分布: 身体 ATH ${metrics.categoryScores.athleticism} · 意识 AWR ${metrics.categoryScores.awareness} · 技术 TEC ${metrics.categoryScores.technique} · 心灵 MNT ${metrics.categoryScores.mind}`,
     '',
     '## 12项能力明细与随笔',
-  ];
+  );
 
   for (const ability of ABILITIES) {
     const score = assessment.scores[ability.id] ?? 0;
     const note = assessment.notes[ability.id]?.trim();
     const goal = goalMap.get(ability.id);
 
-    let goalDesc = '';
+    let currentTierDesc = '';
+    let tenGoalDesc = '';
     if (goal?.scoreDescriptions) {
       if (score >= 9 && goal.scoreDescriptions[10]) {
-        goalDesc = ` [10分理想: ${goal.scoreDescriptions[10]}]`;
+        currentTierDesc = ` [10分理想: ${goal.scoreDescriptions[10]}]`;
       } else if (score >= 6.5 && goal.scoreDescriptions[7]) {
-        goalDesc = ` [7分目标: ${goal.scoreDescriptions[7]}]`;
+        currentTierDesc = ` [7分目标: ${goal.scoreDescriptions[7]}]`;
       } else if (score >= 4 && goal.scoreDescriptions[5]) {
-        goalDesc = ` [5分基准: ${goal.scoreDescriptions[5]}]`;
+        currentTierDesc = ` [5分基准: ${goal.scoreDescriptions[5]}]`;
       } else if (goal.scoreDescriptions[3]) {
-        goalDesc = ` [3分起步: ${goal.scoreDescriptions[3]}]`;
+        currentTierDesc = ` [3分起步: ${goal.scoreDescriptions[3]}]`;
+      }
+
+      if (goal.scoreDescriptions[10]) {
+        tenGoalDesc = ` [心中10分理想态: ${goal.scoreDescriptions[10]}]`;
       }
     }
 
-    let line = `- ${ability.nameZh} (${ability.pillar}): ${score.toFixed(1)}分${goalDesc}`;
+    let line = `- ${ability.nameZh} (${ability.pillar}): ${score.toFixed(1)}分${currentTierDesc}${tenGoalDesc}`;
     if (note) {
       line += `\n  随笔思考: "${note}"`;
     }
@@ -129,7 +155,7 @@ function buildCoachUserPrompt(
   }
 
   if (comparisonAssessment) {
-    const prevMetrics = calculateAssessmentMetrics(comparisonAssessment.scores);
+    const prevMetrics = calculateAssessmentMetrics(comparisonAssessment.scores, playerProfile?.role);
     lines.push(
       '',
       '## 历史基准评估对比数据',
@@ -137,6 +163,28 @@ function buildCoachUserPrompt(
       `- 上次总均分: ${prevMetrics.averageScore} (变化: ${(metrics.averageScore - prevMetrics.averageScore).toFixed(1)})`,
       `- 上次圆融度: ${prevMetrics.balanceScore}% (变化: ${metrics.balanceScore - prevMetrics.balanceScore}%)`,
     );
+  }
+
+  if (recentAssessments && recentAssessments.length > 0) {
+    lines.push('', `## 最近 ${Math.min(3, recentAssessments.length)} 次评估摘要`);
+    recentAssessments.slice(0, 3).forEach(a => {
+      const m = calculateAssessmentMetrics(a.scores, playerProfile?.role);
+      lines.push(`- ${a.createdAt}: 均分 ${m.averageScore}, 圆融度 ${m.balanceScore}%`);
+    });
+  }
+
+  if (activeMicroPacts && activeMicroPacts.length > 0) {
+    lines.push('', '## 当前执行中的微契约');
+    activeMicroPacts.forEach(p => {
+      lines.push(`- [PACT: ${p.abilityId} | ${p.cueAndAction}]`);
+    });
+  }
+
+  if (recentFieldPulses && recentFieldPulses.length > 0) {
+    lines.push('', '## 近期草地脉冲随记');
+    recentFieldPulses.forEach(p => {
+      lines.push(`- ${p.createdAt}: ${p.note}`);
+    });
   }
 
   lines.push(
@@ -162,6 +210,11 @@ export async function streamAiCoachAnalysis(
     forceRefresh = false,
     signal,
     onChunk,
+    playerProfile,
+    currentChapter,
+    recentAssessments,
+    activeMicroPacts,
+    recentFieldPulses,
   } = options;
 
   // 1. 组装输入提示词并计算指纹
@@ -169,6 +222,11 @@ export async function streamAiCoachAnalysis(
     assessment,
     goalSettings,
     comparisonAssessment,
+    playerProfile,
+    currentChapter,
+    recentAssessments,
+    activeMicroPacts,
+    recentFieldPulses,
   );
   const systemPrompt =
     userSettings.customSystemPrompt?.trim() || DEFAULT_COACH_SYSTEM_PROMPT;
@@ -177,6 +235,10 @@ export async function streamAiCoachAnalysis(
     scores: assessment.scores,
     notes: assessment.notes,
     overallNote: assessment.overallNote ?? '',
+    goalSettings,
+    role: playerProfile?.role ?? '',
+    chapterId: currentChapter?.id ?? '',
+    comparisonId: comparisonAssessment?.id ?? '',
     providerId: userSettings.providerId,
     model: userSettings.model,
     systemPrompt,
@@ -381,11 +443,11 @@ export async function streamAiCoachAnalysis(
     aiAnalysisSummary: parsed.summary || assessment.aiAnalysisSummary,
     aiAnalysisContent: accumulated,
     aiAnalysisGeneratedAt: reportRecord.createdAt,
-    microFocusIds:
-      parsed.suggestedMicroFocusIds.length > 0
-        ? (parsed.suggestedMicroFocusIds as string[])
-        : assessment.microFocusIds,
   };
+  if (parsed.socraticQuestion) {
+    updatedAssessment.socraticQuestion = parsed.socraticQuestion || assessment.socraticQuestion;
+  }
+
   await db.saveAssessment(updatedAssessment);
 
   return {
@@ -393,4 +455,76 @@ export async function streamAiCoachAnalysis(
     parsed,
     fromCache: false,
   };
+}
+
+export async function requestSocraticFollowUp(options: {
+  assessment: AssessmentRecord;
+  question: string;
+  playerReply: string;
+  playerProfile?: PlayerProfile;
+  userSettings: AiUserSettings;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { question, playerReply, playerProfile, userSettings, signal } = options;
+
+  let effectiveApiKey = '';
+  if (userSettings.providerId === 'glmFree') {
+    effectiveApiKey = getFreeGlmApiKey();
+    if (!effectiveApiKey) {
+      throw new Error('未检测到内置免费通道密钥');
+    }
+  } else {
+    effectiveApiKey = userSettings.customApiKeys?.[userSettings.providerId] || userSettings.apiKey || '';
+    if (!effectiveApiKey.trim()) {
+      throw new Error(`未配置「${userSettings.providerId}」的 API Key`);
+    }
+  }
+
+  const baseUrl = userSettings.baseUrl.replace(/\/+$/, '');
+  const endpoint = userSettings.endpointPath.startsWith('/')
+    ? userSettings.endpointPath
+    : `/${userSettings.endpointPath}`;
+  const requestUrl = `${baseUrl}${endpoint}`;
+
+  const requestBody = {
+    model: userSettings.model,
+    messages: [
+      {
+        role: 'system',
+        content: `你是一名温暖且充满洞察的极限飞盘教练。玩家刚刚针对你的苏格拉底提问做出了内省回复。请给出一段不超过160字的简短教练回响（不要再次提问，只需共情、肯定其反思并给出精神力量）。`,
+      },
+      {
+        role: 'user',
+        content: `【场上角色】：${playerProfile?.role || '未知'}\n【教练原提问】：${question}\n【玩家的内省回复】：${playerReply}`,
+      },
+    ],
+    temperature: userSettings.temperature,
+    max_tokens: 200,
+    stream: false,
+  };
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${effectiveApiKey}`,
+  };
+
+  const response = await fetch(requestUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(requestBody),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => '');
+    throw new Error(`AI 服务请求失败 (HTTP ${response.status}): ${errBody || '无详细错误'}`);
+  }
+
+  const json = await response.json();
+  const replyContent = json.choices?.[0]?.message?.content;
+  if (!replyContent || typeof replyContent !== 'string') {
+    throw new Error('未能正确解析大模型的回响响应');
+  }
+
+  return replyContent.trim();
 }

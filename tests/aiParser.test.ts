@@ -91,6 +91,41 @@ describe('AI 判词与流式教练结果解析器 (aiParser.ts)', () => {
       expect(result.markdown).toBe(fullAiResponse);
     });
 
+    it('正确解析 [PACT: xxx | yyy] 微契约与苏格拉底提问', () => {
+      const markdown = `
+> 【判词】：稳如泰山。
+
+## 灵魂一问
+> 【追问】：在比分落后时，你是如何保持专注的？
+
+## 本周期微契约提案
+- [PACT: spatial_awareness | 比赛切入未拿到盘 → 默数2秒内果断加速清出正面走廊]
+- [PACT: 传盘 | 面对高强盯防或风况干扰时 → 尝试降低出盘高度]
+- [PACT: 接盘与读盘 | 飞盘出手瞬间 → 读准飞行轨迹与最高点]
+`;
+      const result = parseAiCoachOutput(markdown);
+      expect(result.suggestedMicroPacts).toHaveLength(3);
+      expect(result.suggestedMicroPacts[0]?.abilityId).toBe('spatial_awareness');
+      expect(result.suggestedMicroPacts[1]?.abilityId).toBe('throwing');
+      expect(result.suggestedMicroPacts[2]?.abilityId).toBe('catching');
+      expect(result.suggestedMicroFocusIds).toEqual(['spatial_awareness', 'throwing', 'catching']);
+      expect(result.socraticQuestion).toBe('在比分落后时，你是如何保持专注的？');
+    });
+
+    it('无 [PACT] 时 fallback 到 indexOf，且忽略否定前缀（防误判跑跳/灵敏）', () => {
+      const markdown = `
+> 【判词】：稳如泰山。
+
+## 微焦点
+跑跳已经很出色，无需太多关注。
+我建议你这周可以练一下灵敏。
+同时，防守时的空间感也值得注意。
+`;
+      const result = parseAiCoachOutput(markdown);
+      expect(result.suggestedMicroFocusIds).toEqual(['agility', 'spatial_awareness']); // 跑跳被忽略
+      expect(result.suggestedMicroPacts).toHaveLength(0);
+    });
+
     it('当微焦点提及斜杠变体（如“接盘”）时能准确识别', () => {
       const markdown = `
 > 【判词】：稳如泰山。

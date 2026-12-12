@@ -8,6 +8,9 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Eye,
+  EyeOff,
+  Flame,
   Home,
   Maximize2,
   Minus,
@@ -49,12 +52,38 @@ const STAGE_CATEGORIES: readonly AbilityCategory[] = [
   'mind',
 ];
 
+/** 四个目标锚点参考档位 */
 const ALL_GOAL_TIERS: readonly GoalTier[] = [3, 5, 7, 10];
+
+/** 净心盲评模式下各幕维度的正念审视导语 */
+const STAGE_MINDFUL_GUIDES: Record<
+  AbilityCategory,
+  { zh: string; en: string }
+> = {
+  athleticism: {
+    zh: '倾听身体的爆发、变向重心与长回合呼吸续航，只以近期赛场真实体感为准绳。',
+    en: 'Listen to your sprinting explosion, deceleration balance, and late-game stamina purely from recent field sensations.',
+  },
+  awareness: {
+    zh: '回望无球切入分离度、2 秒清空间纪律、启动窗口预判与持盘破局决策。',
+    en: 'Reflect on cutting separation, 2-second lane clearing, timing windows, and calm tactical choices.',
+  },
+  technique: {
+    zh: '觉察逆风与贴防下的出盘稳定性、早读轨迹双手稳接，以及 Force 盯防与跟防选位。',
+    en: 'Notice throw release under mark pressure, early flight reading with two-handed catches, and defensive footwork.',
+  },
+  mind: {
+    zh: '审视场上与 Sideline 场边第八人的呼应赋能，以及失误或争议 Call 后的呼吸重置与飞盘精神。',
+    en: 'Examine your active sideline voice, composure reset after turnovers, rules mastery, and Spirit of the Game.',
+  },
+};
 
 /**
  * 「实时生长之轮」互动评估台（AssessStudioPage）
- * 支持单页流式评估与 4 幕正念沉浸评估一键切换；配备上次 Ghost 虚影滑轨、
- * ±0.5 微调键、动态 3/5/7/10 理想锚点浮现、轻量随笔抽屉与保存完成仪式视图。
+ * v3 双模态心理机制：
+ * 1. 4 幕沉浸分幕模式默认开启「净心盲评（Blind Reflection）」（中性 5.0 起评、隐去上次虚影与实时轮、浮现实战自检微问句）+ 第 1 幕「回响开场」；
+ * 2. 单页流式模式默认关闭盲评，支持带上次 Ghost 虚影滑轨的高效日常快速校准；
+ * 3. 保存后记录篇章与盲评印记，进入十二瓣生长揭晓仪式视图。
  */
 export function AssessStudioPage() {
   const {
@@ -64,7 +93,11 @@ export function AssessStudioPage() {
     preferences,
     resolvedTheme,
     currentRadarTheme,
+    playerProfile,
+    currentChapter,
     activeMicroFocusIds,
+    activeMicroPacts,
+    fieldPulses,
     toggleMicroFocusId,
     getGoalDescriptions,
     saveAssessment,
@@ -77,20 +110,28 @@ export function AssessStudioPage() {
   const isDark = resolvedTheme === 'dark';
 
   // 首次无历史记录或外部显式指定深度校准时，默认开启 4 幕沉浸仪式模式
-  const [isStageMode, setIsStageMode] = useState<boolean>(
-    () => assessments.length === 0 || Boolean(assessInitMode?.forceStages),
-  );
+  const initialStageMode =
+    assessments.length === 0 || Boolean(assessInitMode?.forceStages);
+  const [isStageMode, setIsStageMode] = useState<boolean>(initialStageMode);
   const [stageIndex, setStageIndex] = useState<number>(0);
 
-  // 草稿评分（默认继承上一次评估分值便于增量校准，首次评估默认 5.0 中值）
+  // 4 幕沉浸模式下默认开启净心盲评以消除上次数字锚定效应；流式快评默认关闭
+  const [isBlindMode, setIsBlindMode] = useState<boolean>(initialStageMode);
+
+  // 草稿评分：盲评态统一从 5.0 中性起点开始；非盲评态继承上次评估便于快速微调
   const [draftScores, setDraftScores] = useState<Record<AbilityId, number>>(
     () =>
-      latestAssessment
+      !initialStageMode && latestAssessment
         ? normalizeScores(latestAssessment.scores)
         : createEmptyScores(5),
   );
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
   const [overallNote, setOverallNote] = useState<string>('');
+
+  // 记录用户在本次会话中已主动审视/触碰过的能力项（用于盲评静心进度展示）
+  const [touchedAbilities, setTouchedAbilities] = useState<
+    Record<string, boolean>
+  >({});
 
   // 当前交互聚焦的能力项、展开了全部 4 档锚点的能力集合、展开了随笔抽屉的能力集合
   const [activeAbilityId, setActiveAbilityId] = useState<AbilityId | null>(
@@ -115,27 +156,82 @@ export function AssessStudioPage() {
   // 响应外部带 forceStages 参数重新打开评估台
   useEffect(() => {
     if (assessInitMode?.forceStages !== undefined) {
-      setIsStageMode(Boolean(assessInitMode.forceStages));
+      const nextStage = Boolean(assessInitMode.forceStages);
+      setIsStageMode(nextStage);
       setStageIndex(0);
+      setIsBlindMode(nextStage);
+      setTouchedAbilities({});
+      if (nextStage) {
+        setDraftScores(createEmptyScores(5));
+      } else if (latestAssessment) {
+        setDraftScores(normalizeScores(latestAssessment.scores));
+      } else {
+        setDraftScores(createEmptyScores(5));
+      }
     }
-  }, [assessInitMode]);
+  }, [assessInitMode, latestAssessment]);
 
   const draftMetrics = useMemo(
-    () => calculateAssessmentMetrics(draftScores),
-    [draftScores],
+    () => calculateAssessmentMetrics(draftScores, playerProfile.role),
+    [draftScores, playerProfile.role],
   );
   const baselineMetrics = useMemo(
     () =>
       latestAssessment
-        ? calculateAssessmentMetrics(latestAssessment.scores)
+        ? calculateAssessmentMetrics(latestAssessment.scores, playerProfile.role)
         : null,
-    [latestAssessment],
+    [latestAssessment, playerProfile.role],
   );
+
+  // 统计本次已主动审视的能力数量
+  const reflectedCount = useMemo(
+    () => Object.values(touchedAbilities).filter(Boolean).length,
+    [touchedAbilities],
+  );
+
+  // 切换单页流式快速模式 / 4 幕沉浸模式
+  const handleSwitchStageMode = (nextStageMode: boolean): void => {
+    setIsStageMode(nextStageMode);
+    if (nextStageMode) {
+      setStageIndex(0);
+      setIsBlindMode(true);
+      setIsMobileWheelModalOpen(false);
+      if (reflectedCount === 0) {
+        setDraftScores(createEmptyScores(5));
+      }
+    } else {
+      setIsBlindMode(false);
+      if (reflectedCount === 0 && latestAssessment) {
+        setDraftScores(normalizeScores(latestAssessment.scores));
+      }
+    }
+  };
+
+  // 手动切换净心盲评开关
+  const handleToggleBlindMode = (): void => {
+    const nextBlind = !isBlindMode;
+    setIsBlindMode(nextBlind);
+    if (nextBlind) {
+      setIsMobileWheelModalOpen(false);
+      setDraftScores(createEmptyScores(5));
+      setTouchedAbilities({});
+    } else if (reflectedCount === 0 && latestAssessment) {
+      setDraftScores(normalizeScores(latestAssessment.scores));
+    }
+  };
+
+  // 标记某项能力已被主动审视
+  const markAbilityReflected = (abilityId: AbilityId): void => {
+    setActiveAbilityId(abilityId);
+    setTouchedAbilities((prev) =>
+      prev[abilityId] ? prev : { ...prev, [abilityId]: true },
+    );
+  };
 
   // 更新单项能力得分（严格 0.5 步长钳制）
   const handleScoreChange = (abilityId: AbilityId, nextVal: number): void => {
     const clamped = clampAbilityScore(nextVal);
-    setActiveAbilityId(abilityId);
+    markAbilityReflected(abilityId);
     setDraftScores((prev) => ({
       ...prev,
       [abilityId]: clamped,
@@ -148,7 +244,7 @@ export function AssessStudioPage() {
   };
 
   const toggleNoteDrawer = (abilityId: AbilityId): void => {
-    setActiveAbilityId(abilityId);
+    markAbilityReflected(abilityId);
     setOpenNoteDrawers((prev) => ({
       ...prev,
       [abilityId]: !prev[abilityId],
@@ -156,6 +252,7 @@ export function AssessStudioPage() {
   };
 
   const toggleAllTiersView = (abilityId: AbilityId): void => {
+    markAbilityReflected(abilityId);
     setExpandedAllTiers((prev) => ({
       ...prev,
       [abilityId]: !prev[abilityId],
@@ -176,7 +273,7 @@ export function AssessStudioPage() {
     }
   };
 
-  // 保存本次评估记录并进入完成仪式视图
+  // 保存本次评估记录并进入揭晓完成仪式视图
   const handleSaveAssessment = async (): Promise<void> => {
     if (isSaving) {
       return;
@@ -193,9 +290,11 @@ export function AssessStudioPage() {
         }
       }
 
-      // Spec §6.4: 开启分幕模式或全部写有随笔记为 'deep'，否则记为 'quick'
+      // 开启分幕模式、开启盲评或全部写有随笔记为 'deep'，否则记为 'quick'
       const assessmentType =
-        isStageMode || filledCount >= ABILITIES.length ? 'deep' : 'quick';
+        isStageMode || isBlindMode || filledCount >= ABILITIES.length
+          ? 'deep'
+          : 'quick';
 
       const newRecord: AssessmentRecord = {
         id: `assess_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -205,6 +304,9 @@ export function AssessStudioPage() {
         notes: cleanedNotes,
         overallNote: overallNote.trim() || undefined,
         microFocusIds: [...activeMicroFocusIds],
+        chapterId: currentChapter.id,
+        chapterNumber: currentChapter.chapterNumber,
+        isBlindAssessed: isBlindMode,
       };
 
       const prevSnapshot = latestAssessment;
@@ -219,11 +321,14 @@ export function AssessStudioPage() {
     }
   };
 
-  // ==================== 评估完成仪式视图 ====================
+  // ==================== 评估完成揭晓仪式视图 ====================
   if (savedCeremonyRecord) {
-    const savedMetrics = calculateAssessmentMetrics(savedCeremonyRecord.scores);
+    const savedMetrics = calculateAssessmentMetrics(
+      savedCeremonyRecord.scores,
+      playerProfile.role,
+    );
     const prevCeremonyMetrics = ceremonyBaseline
-      ? calculateAssessmentMetrics(ceremonyBaseline.scores)
+      ? calculateAssessmentMetrics(ceremonyBaseline.scores, playerProfile.role)
       : null;
 
     const avgDelta = prevCeremonyMetrics
@@ -243,23 +348,50 @@ export function AssessStudioPage() {
         animate={{ opacity: 1, y: 0 }}
         className="mx-auto max-w-4xl space-y-6 pb-12"
       >
-        {/* 仪式横幅与新旧双轮对比 */}
+        {/* 揭晓仪式横幅与新旧双轮对比 */}
         <div className="surface-card p-6 sm:p-8">
           <div className="text-center">
-            <span
-              className="mb-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                color: 'var(--brand-accent)',
-              }}
-            >
-              <CheckCircle2 size={14} strokeWidth={1.75} />
-              <span>
-                {savedCeremonyRecord.type === 'deep'
-                  ? t('dashboardDeepAssess')
-                  : t('dashboardQuickAssess')}
+            <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--brand-accent)',
+                }}
+              >
+                <CheckCircle2 size={14} strokeWidth={1.75} />
+                <span>
+                  {savedCeremonyRecord.type === 'deep'
+                    ? t('dashboardDeepAssess')
+                    : t('dashboardQuickAssess')}
+                </span>
               </span>
-            </span>
+
+              <span
+                className="font-mono-tabular inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                Ch.{savedCeremonyRecord.chapterNumber ?? currentChapter.chapterNumber} ·{' '}
+                {currentChapter.title}
+              </span>
+
+              {savedCeremonyRecord.isBlindAssessed && (
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold"
+                  style={{
+                    borderColor: 'var(--brand-accent)',
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--brand-accent)',
+                  }}
+                >
+                  <Sparkles size={13} strokeWidth={1.75} />
+                  <span>{t('assessBlindRevealBadge')}</span>
+                </span>
+              )}
+            </div>
 
             <h1 className="font-editorial text-2xl sm:text-3xl text-[var(--text-primary)]">
               {t('assessCeremonyTitle')}
@@ -270,7 +402,12 @@ export function AssessStudioPage() {
           </div>
 
           <div className="mt-6 grid grid-cols-1 items-center gap-6 md:grid-cols-12">
-            <div className="mx-auto w-full max-w-[380px] md:col-span-7">
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 220, damping: 24 }}
+              className="mx-auto w-full max-w-[380px] md:col-span-7"
+            >
               <UltimateWheelChart
                 scores={savedCeremonyRecord.scores}
                 comparisonScores={ceremonyBaseline?.scores}
@@ -278,9 +415,10 @@ export function AssessStudioPage() {
                 styleMode={preferences.radarStyle}
                 isDark={isDark}
                 microFocusIds={activeMicroFocusIds}
+                animated
                 language={lang}
               />
-            </div>
+            </motion.div>
 
             <div className="space-y-4 md:col-span-5">
               <div
@@ -288,7 +426,7 @@ export function AssessStudioPage() {
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
                 <div className="text-xs text-[var(--text-secondary)]">
-                  {t('dashboardMetricAvg')} · OVR {savedMetrics.ovrScore}
+                  {t('dashboardMetricAvg')} · SYNC {savedMetrics.ovrScore}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span className="font-mono-tabular text-3xl font-bold text-[var(--text-primary)]">
@@ -318,6 +456,7 @@ export function AssessStudioPage() {
               >
                 <div className="text-xs text-[var(--text-secondary)]">
                   {t('dashboardMetricBalance')}
+                  {playerProfile.role ? ` (${playerProfile.role})` : ''}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
                   <span
@@ -378,9 +517,9 @@ export function AssessStudioPage() {
           </div>
         </div>
 
-        {/* 本周期微焦点勾选器（1~3 项） */}
+        {/* 本周期微契约能力勾选器（1~3 项，自动配发微动作模板） */}
         <div className="surface-card p-5 sm:p-6 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Compass
                 size={16}
@@ -388,13 +527,13 @@ export function AssessStudioPage() {
                 style={{ color: 'var(--brand-accent)' }}
               />
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                {t('dashboardMicroFocusTitle')} ({activeMicroFocusIds.length}/3)
+                {t('dashboardMicroPactTitle')} ({activeMicroFocusIds.length}/3)
               </h2>
             </div>
             <span className="text-xs text-[var(--text-muted)]">
               {lang === 'zh'
-                ? '点击选择 1~3 项下一阶段专注打磨的能力'
-                : 'Pick 1 to 3 abilities for your next training cycle'}
+                ? '点击锁定 1~3 项微契约，主页可随时定制微动作与草地脉冲'
+                : 'Lock 1–3 micro-pacts; customize on-field cues anytime on Home'}
             </span>
           </div>
 
@@ -435,7 +574,7 @@ export function AssessStudioPage() {
           </div>
         </div>
 
-        {/* AI 教练即时流式复盘 */}
+        {/* AI 教练即时流式复盘与灵魂一问 */}
         <AiCoachPanel
           assessment={savedCeremonyRecord}
           comparisonAssessment={ceremonyBaseline}
@@ -445,112 +584,173 @@ export function AssessStudioPage() {
   }
 
   // ==================== 评估进行中视图 ====================
+  const currentStageCategory: AbilityCategory =
+    STAGE_CATEGORIES[stageIndex] ?? 'athleticism';
   const visibleCategories = isStageMode
-    ? [STAGE_CATEGORIES[stageIndex] ?? 'athleticism']
+    ? [currentStageCategory]
     : STAGE_CATEGORIES;
+  const showEchoOpening =
+    isStageMode && stageIndex === 0 && activeMicroPacts.length > 0;
 
   return (
     <div className="space-y-6 pb-14">
-      {/* 顶部标题与流式/分幕双模式切换栏 */}
-      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* 顶部标题、当前篇章提示、净心盲评胶囊与流式/分幕双模式切换栏 */}
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <span
+              className="font-mono-tabular inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--brand-accent)',
+              }}
+            >
+              Ch.{currentChapter.chapterNumber} · {currentChapter.title}
+            </span>
+          </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             {t('assessStudioTitle')}
           </h1>
           <p className="mt-0.5 text-xs sm:text-sm text-[var(--text-secondary)]">
             {lang === 'zh'
-              ? '相对于你心中可预见的未来理想状态（10分），倾听此刻的真实位置'
-              : 'Measure your present satisfaction relative to your personal 10-point ideal self'}
+              ? '相对于你当前篇章的 10 分理想自我，静心倾听此刻的场上真实体感'
+              : 'Calibrate your present on-field feel relative to your current chapter’s 10-point horizon'}
           </p>
         </div>
 
-        {/* 单页流式 vs 4幕沉浸切换胶囊 */}
-        <div
-          className="inline-flex self-start rounded-xl p-1"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
+        <div className="flex flex-wrap items-center gap-2.5 self-start">
+          {/* 净心盲评开关胶囊 */}
           <button
             type="button"
-            onClick={() => setIsStageMode(false)}
-            className="rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+            onClick={handleToggleBlindMode}
+            className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors"
             style={{
-              backgroundColor: !isStageMode
-                ? 'var(--bg-surface)'
-                : 'transparent',
-              color: !isStageMode
-                ? 'var(--text-primary)'
-                : 'var(--text-secondary)',
-            }}
-          >
-            {t('assessModeStream')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setIsStageMode(true);
-              setStageIndex(0);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
-            style={{
-              backgroundColor: isStageMode
-                ? 'var(--bg-surface)'
-                : 'transparent',
-              color: isStageMode
+              borderColor: isBlindMode
+                ? 'var(--brand-accent)'
+                : 'var(--border-subtle)',
+              backgroundColor: isBlindMode
+                ? 'var(--bg-subtle)'
+                : 'var(--bg-surface)',
+              color: isBlindMode
                 ? 'var(--brand-accent)'
                 : 'var(--text-secondary)',
             }}
           >
-            <Sparkles size={12} strokeWidth={1.75} />
-            <span>
-              {t('assessModeStages')}{' '}
-              {isStageMode ? `(${stageIndex + 1}/4)` : ''}
-            </span>
+            {isBlindMode ? (
+              <EyeOff size={13} strokeWidth={1.75} />
+            ) : (
+              <Eye size={13} strokeWidth={1.75} />
+            )}
+            <span>{isBlindMode ? t('assessBlindOn') : t('assessBlindOff')}</span>
           </button>
+
+          {/* 单页流式 vs 4 幕沉浸切换胶囊 */}
+          <div
+            className="inline-flex rounded-xl p-1"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => handleSwitchStageMode(false)}
+              className="rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+              style={{
+                backgroundColor: !isStageMode
+                  ? 'var(--bg-surface)'
+                  : 'transparent',
+                color: !isStageMode
+                  ? 'var(--text-primary)'
+                  : 'var(--text-secondary)',
+              }}
+            >
+              {t('assessModeStream')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchStageMode(true)}
+              className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+              style={{
+                backgroundColor: isStageMode
+                  ? 'var(--bg-surface)'
+                  : 'transparent',
+                color: isStageMode
+                  ? 'var(--brand-accent)'
+                  : 'var(--text-secondary)',
+              }}
+            >
+              <Sparkles size={12} strokeWidth={1.75} />
+              <span>
+                {t('assessModeStages')}{' '}
+                {isStageMode ? `(${stageIndex + 1}/4)` : ''}
+              </span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* 移动端顶部吸顶迷你实时轮 + 四维跳转胶囊（< 1024px 展示） */}
+      {/* 移动端顶部吸顶状态栏：非盲评态展示迷你实时轮，盲评态隐藏雷达图改为静心审视进度 */}
       <div className="surface-elevated sticky top-14 z-20 rounded-2xl p-3 lg:hidden">
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setIsMobileWheelModalOpen(true)}
-            className="flex items-center gap-3 text-left"
-          >
-            <div className="h-16 w-16 shrink-0">
-              <UltimateWheelChart
-                scores={draftScores}
-                comparisonScores={latestAssessment?.scores}
-                theme={currentRadarTheme}
-                styleMode={preferences.radarStyle}
-                isDark={isDark}
-                compact
-                size={96}
-              />
+          {isBlindMode ? (
+            <div className="flex items-center gap-2.5">
+              <span
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  color: 'var(--brand-accent)',
+                }}
+              >
+                <EyeOff size={16} strokeWidth={1.75} />
+              </span>
+              <div>
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  {t('assessBlindToggleLabel')}
+                </div>
+                <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  {t('assessBlindProgressLabel')} {reflectedCount} / 12
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono-tabular text-base font-bold text-[var(--text-primary)]">
-                  AVG {draftMetrics.averageScore.toFixed(1)}
-                </span>
-                <span
-                  className="font-mono-tabular text-xs font-semibold"
-                  style={{ color: 'var(--brand-accent)' }}
-                >
-                  BAL {draftMetrics.balanceScore}%
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIsMobileWheelModalOpen(true)}
+              className="flex items-center gap-3 text-left"
+            >
+              <div className="h-16 w-16 shrink-0">
+                <UltimateWheelChart
+                  scores={draftScores}
+                  comparisonScores={latestAssessment?.scores}
+                  theme={currentRadarTheme}
+                  styleMode={preferences.radarStyle}
+                  isDark={isDark}
+                  compact
+                  size={96}
+                />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-tabular text-base font-bold text-[var(--text-primary)]">
+                    AVG {draftMetrics.averageScore.toFixed(1)}
+                  </span>
+                  <span
+                    className="font-mono-tabular text-xs font-semibold"
+                    style={{ color: 'var(--brand-accent)' }}
+                  >
+                    BAL {draftMetrics.balanceScore}%
+                  </span>
+                </div>
+                <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                  <Maximize2 size={11} strokeWidth={1.75} />
+                  <span>
+                    {lang === 'zh' ? '点击展开大图预览' : 'Tap to expand wheel'}
+                  </span>
                 </span>
               </div>
-              <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                <Maximize2 size={11} strokeWidth={1.75} />
-                <span>
-                  {lang === 'zh' ? '点击展开大图预览' : 'Tap to expand wheel'}
-                </span>
-              </span>
-            </div>
-          </button>
+            </button>
+          )}
 
           {/* 四维锚点快速跳转胶囊 */}
           <div className="flex flex-wrap justify-end gap-1">
@@ -580,8 +780,8 @@ export function AssessStudioPage() {
         </div>
       </div>
 
-      {/* 移动端点击展开大图弹窗 */}
-      {isMobileWheelModalOpen && (
+      {/* 移动端点击展开大图弹窗（仅在非盲评模式下可打开） */}
+      {!isBlindMode && isMobileWheelModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 lg:hidden"
           style={{ backgroundColor: 'rgba(11, 14, 20, 0.72)' }}
@@ -617,67 +817,155 @@ export function AssessStudioPage() {
         </div>
       )}
 
-      {/* 桌面双栏联动主舞台（左常驻生长之轮 + 右四维滑轨评分行） */}
+      {/* 桌面双栏联动主舞台 */}
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-        {/* 左侧桌面端常驻实时飞盘之轮（5 列） */}
+        {/* 左侧桌面端常驻区（5 列）：盲评模式下渲染正念静心卡，非盲评模式下渲染实时飞盘之轮 */}
         <aside className="surface-card sticky top-6 hidden p-5 lg:col-span-5 lg:block">
-          <div className="mx-auto w-full max-w-[420px]">
-            <UltimateWheelChart
-              scores={draftScores}
-              comparisonScores={latestAssessment?.scores}
-              theme={currentRadarTheme}
-              styleMode={preferences.radarStyle}
-              isDark={isDark}
-              selectedAbilityId={activeAbilityId}
-              onSelectAbility={(id) => setActiveAbilityId(id)}
-              microFocusIds={activeMicroFocusIds}
-              language={lang}
-            />
-          </div>
+          {isBlindMode ? (
+            <div className="space-y-5 py-2">
+              <div className="flex items-start gap-3">
+                <span
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--brand-accent)',
+                  }}
+                >
+                  <EyeOff size={18} strokeWidth={1.75} />
+                </span>
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    {t('assessBlindBannerTitle')}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {t('assessBlindBannerDesc')}
+                  </p>
+                </div>
+              </div>
 
-          {/* 实时联动指标读数条 */}
-          <div
-            className="mt-3 grid grid-cols-3 divide-x rounded-xl py-3 text-center"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          >
-            <div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {t('dashboardMetricAvg')}
-              </div>
-              <div className="font-mono-tabular mt-0.5 text-lg font-bold text-[var(--text-primary)]">
-                {draftMetrics.averageScore.toFixed(1)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {t('dashboardMetricBalance')}
-              </div>
+              {/* 盲评维度审视进度卡 */}
               <div
-                className="font-mono-tabular mt-0.5 text-lg font-bold"
-                style={{ color: 'var(--brand-accent)' }}
+                className="rounded-xl p-4 space-y-2.5"
+                style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
-                {draftMetrics.balanceScore}%
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    {t('assessBlindProgressLabel')}
+                  </span>
+                  <span
+                    className="font-mono-tabular font-bold"
+                    style={{ color: 'var(--brand-accent)' }}
+                  >
+                    {reflectedCount} / 12
+                  </span>
+                </div>
+                <div
+                  className="h-2 w-full overflow-hidden rounded-full"
+                  style={{ backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, (reflectedCount / 12) * 100)}%`,
+                      backgroundColor: 'var(--brand-accent)',
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                {t('dashboardMetricTotal')}
-              </div>
-              <div className="font-mono-tabular mt-0.5 text-lg font-bold text-[var(--text-primary)]">
-                {draftMetrics.totalScore.toFixed(1)}
-              </div>
-            </div>
-          </div>
 
-          {latestAssessment && baselineMetrics && (
-            <p className="mt-2.5 text-center text-[11px] text-[var(--text-muted)]">
-              {lang === 'zh'
-                ? `底层灰阶虚线为上次评估 (${baselineMetrics.averageScore.toFixed(1)} 均分)`
-                : `Dashed underlay shows last session (Avg ${baselineMetrics.averageScore.toFixed(1)})`}
-            </p>
+              {/* 当前幕维度审视心法 */}
+              <div
+                className="rounded-xl border p-4 space-y-2"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                }}
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  <Sparkles
+                    size={14}
+                    strokeWidth={1.75}
+                    style={{ color: 'var(--brand-accent)' }}
+                  />
+                  <span>
+                    {isStageMode
+                      ? `${lang === 'zh' ? CATEGORY_META[currentStageCategory].nameZh : CATEGORY_META[currentStageCategory].nameEn} · ${t('assessBlindMindfulCardTitle')}`
+                      : t('assessBlindMindfulCardTitle')}
+                  </span>
+                </div>
+                <p className="font-editorial text-sm leading-relaxed text-[var(--text-primary)]">
+                  {isStageMode
+                    ? STAGE_MINDFUL_GUIDES[currentStageCategory][lang]
+                    : t('assessBlindMindfulCardDesc')}
+                </p>
+                {isStageMode && (
+                  <p className="text-xs leading-relaxed text-[var(--text-muted)] pt-1">
+                    {t('assessBlindMindfulCardDesc')}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="mx-auto w-full max-w-[420px]">
+                <UltimateWheelChart
+                  scores={draftScores}
+                  comparisonScores={latestAssessment?.scores}
+                  theme={currentRadarTheme}
+                  styleMode={preferences.radarStyle}
+                  isDark={isDark}
+                  selectedAbilityId={activeAbilityId}
+                  onSelectAbility={(id) => setActiveAbilityId(id)}
+                  microFocusIds={activeMicroFocusIds}
+                  language={lang}
+                />
+              </div>
+
+              {/* 实时联动指标读数条 */}
+              <div
+                className="mt-3 grid grid-cols-3 divide-x rounded-xl py-3 text-center"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t('dashboardMetricAvg')}
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-lg font-bold text-[var(--text-primary)]">
+                    {draftMetrics.averageScore.toFixed(1)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t('dashboardMetricBalance')}
+                  </div>
+                  <div
+                    className="font-mono-tabular mt-0.5 text-lg font-bold"
+                    style={{ color: 'var(--brand-accent)' }}
+                  >
+                    {draftMetrics.balanceScore}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {t('dashboardMetricTotal')}
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-lg font-bold text-[var(--text-primary)]">
+                    {draftMetrics.totalScore.toFixed(1)}
+                  </div>
+                </div>
+              </div>
+
+              {latestAssessment && baselineMetrics && (
+                <p className="mt-2.5 text-center text-[11px] text-[var(--text-muted)]">
+                  {lang === 'zh'
+                    ? `底层灰阶虚线为上次评估 (${baselineMetrics.averageScore.toFixed(1)} 均分)`
+                    : `Dashed underlay shows last session (Avg ${baselineMetrics.averageScore.toFixed(1)})`}
+                </p>
+              )}
+            </>
           )}
         </aside>
 
@@ -719,6 +1007,105 @@ export function AssessStudioPage() {
             </div>
           )}
 
+          {/* 回响开场（Echo Opening）：4 幕模式第 1 幕展示上周期微契约与近期草地脉冲随记 */}
+          {showEchoOpening && (
+            <motion.section
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="surface-card p-5 sm:p-6 space-y-4"
+              style={{ borderLeft: '3px solid var(--brand-accent)' }}
+            >
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                  <Flame
+                    size={16}
+                    strokeWidth={1.75}
+                    style={{ color: 'var(--brand-accent)' }}
+                  />
+                  <span>{t('assessEchoTitle')}</span>
+                </div>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  {t('assessEchoDesc')}
+                </p>
+              </div>
+
+              <div className="space-y-2.5">
+                {activeMicroPacts.map((pact) => {
+                  const ability = ABILITY_MAP[pact.abilityId];
+                  const relatedPulses = fieldPulses
+                    .filter((item) => item.abilityId === pact.abilityId)
+                    .slice(0, 2);
+
+                  return (
+                    <div
+                      key={pact.abilityId}
+                      className="rounded-xl p-3.5 space-y-2"
+                      style={{ backgroundColor: 'var(--bg-subtle)' }}
+                    >
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                        <span
+                          className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold text-white"
+                          style={{
+                            backgroundColor: getCategoryColorFromTheme(
+                              currentRadarTheme,
+                              ability.category,
+                            ),
+                          }}
+                        >
+                          {ability.pillar}
+                        </span>
+                        <span>
+                          {lang === 'zh' ? ability.nameZh : ability.nameEn}
+                        </span>
+                      </div>
+
+                      <p className="font-editorial text-sm leading-relaxed text-[var(--text-primary)]">
+                        “{pact.cueAndAction}”
+                      </p>
+
+                      {relatedPulses.length > 0 && (
+                        <div
+                          className="space-y-1 border-t pt-2"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          {relatedPulses.map((pulse) => (
+                            <div
+                              key={pulse.id}
+                              className="flex items-baseline gap-2 text-xs text-[var(--text-secondary)]"
+                            >
+                              <span className="font-mono-tabular shrink-0 text-[10px] text-[var(--text-muted)]">
+                                {new Date(pulse.createdAt).toLocaleDateString(
+                                  lang === 'zh' ? 'zh-CN' : 'en-US',
+                                  { month: 'short', day: 'numeric' },
+                                )}
+                              </span>
+                              <span>{pulse.note}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.section>
+          )}
+
+          {/* 移动端盲评提示条（仅在小屏盲评模式下展示） */}
+          {isBlindMode && (
+            <div
+              className="surface-card rounded-2xl p-4 lg:hidden"
+              style={{ borderLeft: '3px solid var(--brand-accent)' }}
+            >
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                {t('assessBlindBannerTitle')}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                {t('assessBlindBannerDesc')}
+              </p>
+            </div>
+          )}
+
           {/* 按维度分组渲染每条能力评分行 */}
           {visibleCategories.map((category) => {
             const catMeta = CATEGORY_META[category];
@@ -750,9 +1137,11 @@ export function AssessStudioPage() {
                       {lang === 'zh' ? catMeta.nameZh : catMeta.nameEn}
                     </h2>
                   </div>
-                  <div className="font-mono-tabular text-sm font-semibold text-[var(--text-secondary)]">
-                    AVG {catAvg.toFixed(1)}
-                  </div>
+                  {!isBlindMode && (
+                    <div className="font-mono-tabular text-sm font-semibold text-[var(--text-secondary)]">
+                      AVG {catAvg.toFixed(1)}
+                    </div>
+                  )}
                 </div>
 
                 {/* 该维度下属能力行 */}
@@ -760,11 +1149,12 @@ export function AssessStudioPage() {
                   {catMeta.abilityIds.map((abilityId) => {
                     const ability = ABILITY_MAP[abilityId];
                     const score = draftScores[abilityId] ?? 5;
-                    const ghostScore = latestAssessment
-                      ? clampAbilityScore(latestAssessment.scores[abilityId])
-                      : null;
+                    const ghostScore =
+                      !isBlindMode && latestAssessment
+                        ? clampAbilityScore(latestAssessment.scores[abilityId])
+                        : null;
                     const delta =
-                      ghostScore !== null
+                      !isBlindMode && ghostScore !== null
                         ? Number((score - ghostScore).toFixed(1))
                         : null;
 
@@ -775,11 +1165,15 @@ export function AssessStudioPage() {
                     const isNoteOpen = Boolean(openNoteDrawers[abilityId]);
                     const noteValue = draftNotes[abilityId] ?? '';
                     const hasNote = noteValue.trim().length > 0;
+                    const diagnosticText =
+                      lang === 'zh'
+                        ? ability.diagnosticZh
+                        : ability.diagnosticEn;
 
                     return (
                       <div
                         key={abilityId}
-                        onClick={() => setActiveAbilityId(abilityId)}
+                        onClick={() => markAbilityReflected(abilityId)}
                         className="rounded-xl border p-4 transition-colors"
                         style={{
                           borderColor: isRowActive
@@ -790,10 +1184,10 @@ export function AssessStudioPage() {
                             : 'var(--bg-surface)',
                         }}
                       >
-                        {/* 第一行：能力名 + 说明 + 等宽分值 + 分差 + 随笔按钮 */}
+                        {/* 第一行：能力名 + 说明 + 等宽分值 +（非盲评态）分差 + 随笔按钮 */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                                 {lang === 'zh'
                                   ? ability.nameZh
@@ -808,7 +1202,7 @@ export function AssessStudioPage() {
                           </div>
 
                           <div className="flex items-center gap-2.5">
-                            {/* 当前分值与较上次差值 */}
+                            {/* 当前分值与较上次差值（盲评态彻底隐藏差值） */}
                             <div className="flex items-baseline gap-1.5">
                               <span
                                 className="font-mono-tabular text-xl font-bold"
@@ -873,7 +1267,17 @@ export function AssessStudioPage() {
                           </div>
                         </div>
 
-                        {/* 第二行：-0.5 微调按钮 + 双层 Ghost 虚影滑轨 + +0.5 微调按钮 */}
+                        {/* 赛场实战自检微问句（v3 font-editorial 排版，引导体感内省） */}
+                        {diagnosticText && (
+                          <p
+                            className="font-editorial mt-2.5 border-l-2 pl-3 text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]"
+                            style={{ borderColor: catColor }}
+                          >
+                            {diagnosticText}
+                          </p>
+                        )}
+
+                        {/* 第二行：-0.5 微调按钮 + 滑轨（盲评态隐藏上次 Ghost 虚影圆点） + +0.5 微调按钮 */}
                         <div className="mt-3.5 flex items-center gap-3">
                           <button
                             type="button"
@@ -904,7 +1308,7 @@ export function AssessStudioPage() {
                               }}
                             />
 
-                            {/* 底层上次评估 Ghost 虚影锚点圆环 */}
+                            {/* 底层上次评估 Ghost 虚影锚点圆环（仅在非盲评模式下渲染） */}
                             {ghostScore !== null && (
                               <div
                                 title={`${t('assessGhostAnchor')}: ${ghostScore.toFixed(1)}`}
@@ -926,7 +1330,7 @@ export function AssessStudioPage() {
                               aria-label={
                                 lang === 'zh' ? ability.nameZh : ability.nameEn
                               }
-                              onFocus={() => setActiveAbilityId(abilityId)}
+                              onFocus={() => markAbilityReflected(abilityId)}
                               onChange={(e) =>
                                 handleScoreChange(
                                   abilityId,
@@ -956,7 +1360,7 @@ export function AssessStudioPage() {
                           </button>
                         </div>
 
-                        {/* 第三行：动态浮现当前分值段对应的理想锚点（活跃行或展开态展示） */}
+                        {/* 第三行：动态浮现当前分值段对应的去排位化理想锚点（活跃行或展开态展示） */}
                         {(isRowActive || isAllTiersOpen) && (
                           <div
                             className="mt-3 rounded-lg px-3 py-2.5 text-xs"
@@ -1053,7 +1457,7 @@ export function AssessStudioPage() {
             );
           })}
 
-          {/* 整体感受随笔（单页流式模式常驻底部，4幕模式在第 4 幕展示） */}
+          {/* 整体感受随笔（单页流式模式常驻底部，4 幕模式在第 4 幕展示） */}
           {(!isStageMode || stageIndex === STAGE_CATEGORIES.length - 1) && (
             <section className="surface-card p-5 sm:p-6 space-y-2.5">
               <label
@@ -1078,7 +1482,7 @@ export function AssessStudioPage() {
             </section>
           )}
 
-          {/* 底部前进/后退或保存按钮栏 */}
+          {/* 底部前进/后退或保存揭晓按钮栏 */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             {isStageMode && stageIndex > 0 ? (
               <button

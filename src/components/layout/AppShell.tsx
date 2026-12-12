@@ -4,6 +4,7 @@ import {
   SlidersHorizontal,
   History,
   Award,
+  Users,
   Settings,
   BookOpen,
   Sun,
@@ -64,7 +65,7 @@ interface NavItemConfig {
   icon: typeof LayoutDashboard;
 }
 
-/** 5 个核心桌面端侧栏主导航定义（严格自包含，不依赖外部 constants） */
+/** 6 个核心桌面端侧栏主导航定义（严格自包含，不依赖外部 constants） */
 const PRIMARY_NAV_ITEMS: readonly NavItemConfig[] = [
   {
     route: 'dashboard',
@@ -99,6 +100,14 @@ const PRIMARY_NAV_ITEMS: readonly NavItemConfig[] = [
     icon: Award,
   },
   {
+    route: 'team',
+    nameZh: '球队星盘',
+    nameEn: 'Team Hub',
+    descZh: '零后端合盘 · 互补结对',
+    descEn: 'Zero-Backend Synergy',
+    icon: Users,
+  },
+  {
     route: 'settings',
     nameZh: '目标与设置',
     nameEn: 'Goals & Settings',
@@ -108,7 +117,7 @@ const PRIMARY_NAV_ITEMS: readonly NavItemConfig[] = [
   },
 ];
 
-/** 4 个移动端胶囊底栏核心入口（Spec §6.1） */
+/** 5 个移动端胶囊底栏核心入口（Spec §6.1） */
 const MOBILE_CAPSULE_ITEMS: readonly {
   route: AppRoute;
   nameZh: string;
@@ -118,6 +127,7 @@ const MOBILE_CAPSULE_ITEMS: readonly {
   { route: 'dashboard', nameZh: '主页', nameEn: 'Home', icon: LayoutDashboard },
   { route: 'assess', nameZh: '评估', nameEn: 'Assess', icon: SlidersHorizontal },
   { route: 'history', nameZh: '历史', nameEn: 'History', icon: History },
+  { route: 'team', nameZh: '星盘', nameEn: 'Team', icon: Users },
   { route: 'settings', nameZh: '设置', nameEn: 'Settings', icon: Settings },
 ];
 
@@ -156,6 +166,8 @@ export const AppShell: FC<AppShellProps> = ({
         return isZh ? '时光回溯' : 'Timeline';
       case 'share':
         return isZh ? '球员卡工坊' : 'Player Card';
+      case 'team':
+        return isZh ? '球队星盘' : 'Team Hub';
       case 'settings':
       case 'goals':
         return isZh ? '目标与设置' : 'Goals & Settings';
@@ -454,7 +466,7 @@ export const AppShell: FC<AppShellProps> = ({
               key={item.route}
               type="button"
               onClick={() => onNavigate(item.route)}
-              className={`relative flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl text-xs transition-colors outline-none ${
+              className={`relative flex-1 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl text-xs transition-colors outline-none ${
                 active ? 'text-white font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -469,7 +481,7 @@ export const AppShell: FC<AppShellProps> = ({
 
               <div className="relative z-10 flex flex-col items-center gap-0.5">
                 <Icon className="w-4 h-4" strokeWidth={active ? 2 : 1.75} />
-                <span className="text-[11px] leading-tight tracking-tight">
+                <span className="text-[10.5px] leading-tight tracking-tight whitespace-nowrap">
                   {isZh ? item.nameZh : item.nameEn}
                 </span>
               </div>

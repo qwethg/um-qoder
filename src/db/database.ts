@@ -8,6 +8,9 @@ import type {
   GoalSettingRecord,
   PlayerProfile,
   RadarThemeConfig,
+  HorizonChapter,
+  MicroPact,
+  FieldPulseNote,
 } from '../types/domain';
 import { ABILITIES, DEFAULT_GOAL_DESCRIPTIONS } from '../constants/abilities';
 import { DEFAULT_AI_USER_SETTINGS } from '../constants/aiProviders';
@@ -42,7 +45,13 @@ export const KV_KEYS = {
   PREFERENCES: 'app_preferences',
   AI_USER_SETTINGS: 'ai_user_settings',
   ACTIVE_MICRO_FOCUS: 'active_micro_focus_ids',
+  CHAPTERS: 'horizon_chapters',
+  ACTIVE_MICRO_PACTS: 'active_micro_pacts',
+  FIELD_PULSES: 'field_pulse_notes',
+  TEAM_CAPSULES: 'team_capsules_sandbox',
 } as const;
+
+export const DEFAULT_INITIAL_CHAPTER: HorizonChapter = { id: 'chapter_1', chapterNumber: 1, title: '第一篇章 · 初心校准', archetypeId: 'club_contender', createdAt: '2026-01-01T00:00:00.000Z' };
 
 /**
  * KV 表通用条目
@@ -222,6 +231,42 @@ export class UltimateWheelDatabase extends Dexie {
     await this.setKv(KV_KEYS.ACTIVE_MICRO_FOCUS, ids);
   }
 
+  async getChapters(): Promise<HorizonChapter[]> {
+    const chapters = await this.getKv<HorizonChapter[]>(KV_KEYS.CHAPTERS);
+    return chapters && chapters.length > 0 ? chapters : [DEFAULT_INITIAL_CHAPTER];
+  }
+
+  async saveChapters(chapters: HorizonChapter[]): Promise<void> {
+    await this.setKv(KV_KEYS.CHAPTERS, chapters);
+  }
+
+  async getActiveMicroPacts(): Promise<MicroPact[]> {
+    const pacts = await this.getKv<MicroPact[]>(KV_KEYS.ACTIVE_MICRO_PACTS);
+    return Array.isArray(pacts) ? pacts : [];
+  }
+
+  async saveActiveMicroPacts(pacts: MicroPact[]): Promise<void> {
+    await this.setKv(KV_KEYS.ACTIVE_MICRO_PACTS, pacts);
+  }
+
+  async getFieldPulses(): Promise<FieldPulseNote[]> {
+    const pulses = await this.getKv<FieldPulseNote[]>(KV_KEYS.FIELD_PULSES);
+    return Array.isArray(pulses) ? pulses : [];
+  }
+
+  async saveFieldPulses(pulses: FieldPulseNote[]): Promise<void> {
+    await this.setKv(KV_KEYS.FIELD_PULSES, pulses);
+  }
+
+  async getTeamCapsules(): Promise<string[]> {
+    const capsules = await this.getKv<string[]>(KV_KEYS.TEAM_CAPSULES);
+    return Array.isArray(capsules) ? capsules : [];
+  }
+
+  async saveTeamCapsules(codes: string[]): Promise<void> {
+    await this.setKv(KV_KEYS.TEAM_CAPSULES, codes);
+  }
+
   // ==================== 原子级导入导出与清理 ====================
 
   /**
@@ -268,6 +313,18 @@ export class UltimateWheelDatabase extends Dexie {
           const currentPrefs = mode === 'merge' ? await this.getPreferences() : DEFAULT_PREFERENCES;
           await this.setKv(KV_KEYS.PREFERENCES, { ...currentPrefs, ...payload.preferences });
         }
+        if (payload.chapters) {
+          await this.setKv(KV_KEYS.CHAPTERS, payload.chapters);
+        }
+        if (payload.activeMicroPacts) {
+          await this.setKv(KV_KEYS.ACTIVE_MICRO_PACTS, payload.activeMicroPacts);
+        }
+        if (payload.fieldPulses) {
+          await this.setKv(KV_KEYS.FIELD_PULSES, payload.fieldPulses);
+        }
+        if (payload.teamCapsules) {
+          await this.setKv(KV_KEYS.TEAM_CAPSULES, payload.teamCapsules);
+        }
       },
     );
   }
@@ -283,6 +340,10 @@ export class UltimateWheelDatabase extends Dexie {
     const playerProfile = await this.getPlayerProfile();
     const activeMicroFocusIds = await this.getActiveMicroFocusIds();
     const preferences = await this.getPreferences();
+    const chapters = await this.getChapters();
+    const activeMicroPacts = await this.getActiveMicroPacts();
+    const fieldPulses = await this.getFieldPulses();
+    const teamCapsules = await this.getTeamCapsules();
 
     return {
       version: 2,
@@ -294,6 +355,10 @@ export class UltimateWheelDatabase extends Dexie {
       playerProfile,
       activeMicroFocusIds,
       preferences,
+      chapters,
+      activeMicroPacts,
+      fieldPulses,
+      teamCapsules,
     };
   }
 

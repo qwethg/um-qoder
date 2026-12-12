@@ -185,8 +185,8 @@ export function parseBackupJson(rawJson: string): BackupPayloadV2 {
     };
   }
 
-  // 2. 处理新版 Web version: 2 备份
-  if (version === 2) {
+  // 2. 处理新版 Web version: 2 或 3 备份
+  if (version === 2 || version === 3) {
     const v2Data = parsed as BackupPayloadV2;
 
     const assessments: AssessmentRecord[] = Array.isArray(v2Data.assessments)
@@ -205,6 +205,12 @@ export function parseBackupJson(rawJson: string): BackupPayloadV2 {
             aiAnalysisSummary: typeof a.aiAnalysisSummary === 'string' ? a.aiAnalysisSummary : undefined,
             aiVerdict: typeof a.aiVerdict === 'string' ? a.aiVerdict : undefined,
             microFocusIds: Array.isArray(a.microFocusIds) ? a.microFocusIds.map(String) : [],
+            chapterId: typeof a.chapterId === 'string' ? a.chapterId : undefined,
+            chapterNumber: typeof a.chapterNumber === 'number' ? a.chapterNumber : undefined,
+            isBlindAssessed: typeof a.isBlindAssessed === 'boolean' ? a.isBlindAssessed : undefined,
+            socraticQuestion: typeof a.socraticQuestion === 'string' ? a.socraticQuestion : undefined,
+            socraticReply: typeof a.socraticReply === 'string' ? a.socraticReply : undefined,
+            coachFollowUp: typeof a.coachFollowUp === 'string' ? a.coachFollowUp : undefined,
           };
         })
       : [];
@@ -284,10 +290,14 @@ export function parseBackupJson(rawJson: string): BackupPayloadV2 {
         ? v2Data.activeMicroFocusIds.map(String)
         : [],
       preferences: v2Data.preferences && typeof v2Data.preferences === 'object' ? v2Data.preferences : {},
+      chapters: Array.isArray(v2Data.chapters) ? v2Data.chapters : undefined,
+      activeMicroPacts: Array.isArray(v2Data.activeMicroPacts) ? v2Data.activeMicroPacts : undefined,
+      fieldPulses: Array.isArray(v2Data.fieldPulses) ? v2Data.fieldPulses : undefined,
+      teamCapsules: Array.isArray(v2Data.teamCapsules) ? v2Data.teamCapsules : undefined,
     };
   }
 
-  throw new Error(`导入失败：无法识别的备份版本 version = ${String(version)}，当前仅支持 Flutter v1 与 Web v2`);
+  throw new Error(`导入失败：无法识别的备份版本 version = ${String(version)}，当前仅支持 Flutter v1 与 Web v2/v3`);
 }
 
 /**
@@ -311,6 +321,10 @@ export function exportToBackupV2Json(
     },
     activeMicroFocusIds: data.activeMicroFocusIds ?? [],
     preferences: data.preferences ?? {},
+    chapters: data.chapters,
+    activeMicroPacts: data.activeMicroPacts,
+    fieldPulses: data.fieldPulses,
+    teamCapsules: data.teamCapsules,
   };
 
   return JSON.stringify(payload, null, 2);

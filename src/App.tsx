@@ -5,6 +5,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { AssessStudioPage } from './pages/AssessStudioPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ShareStudioPage } from './pages/ShareStudioPage';
+import { TeamStudioPage } from './pages/TeamStudioPage';
 import { WelcomeGuidePage } from './pages/WelcomeGuidePage';
 import { GoalsAndSettingsPage } from './pages/GoalsAndSettingsPage';
 
@@ -86,6 +87,8 @@ const AppRouter: FC = () => {
         return <HistoryPage />;
       case 'share':
         return <ShareStudioPage />;
+      case 'team':
+        return <TeamStudioPage />;
       case 'guide':
         return <WelcomeGuidePage mode="guide" />;
       case 'goals':

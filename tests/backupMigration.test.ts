@@ -106,7 +106,7 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
   });
 
   describe('新版 Web version: 2 完整双向往返幂等性', () => {
-    it('导出并再次解析保持数据完全一致', () => {
+    it('导出并再次解析保持数据完全一致（支持 v3 扩展字段）', () => {
       const v2Payload: BackupPayloadV2 = {
         version: 2,
         exportDate: '2026-12-12T12:00:00.000Z',
@@ -134,6 +134,12 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
             },
             aiVerdict: '风起青萍，稳健致远',
             microFocusIds: ['timing', 'endurance'],
+            chapterId: 'chapter_2',
+            chapterNumber: 2,
+            isBlindAssessed: true,
+            socraticQuestion: '如何破局？',
+            socraticReply: '冷静',
+            coachFollowUp: '很好',
           },
         ],
         goalSettings: [
@@ -162,7 +168,7 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
           jerseyNumber: '25',
           role: 'Handler',
           teamName: 'Off-Beat Ultimate',
-          avatarDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          avatarDataUrl: 'data:image/png;base64,...',
         },
         activeMicroFocusIds: ['timing', 'endurance'],
         preferences: {
@@ -171,6 +177,10 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
           radarStyle: 'stepped',
           radarThemeId: 'custom_theme_1',
         },
+        chapters: [{ id: 'chapter_2', chapterNumber: 2, title: '第二篇章', archetypeId: 'elite_competitor', createdAt: '2026-12-12T12:00:00.000Z' }],
+        activeMicroPacts: [{ abilityId: 'throwing', cueAndAction: '出盘前深呼吸', createdAt: '2026-12-12T12:00:00.000Z' }],
+        fieldPulses: [{ id: 'pulse_1', abilityId: 'throwing', note: '今天手感很好', createdAt: '2026-12-12T12:00:00.000Z' }],
+        teamCapsules: ['UW3.XXX'],
       };
 
       const exportedJson = exportToBackupV2Json(v2Payload);
@@ -179,6 +189,8 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
       expect(parsedAgain.version).toBe(2);
       expect(parsedAgain.assessments).toHaveLength(1);
       expect(parsedAgain.assessments[0]?.aiVerdict).toBe('风起青萍，稳健致远');
+      expect(parsedAgain.assessments[0]?.chapterId).toBe('chapter_2');
+      expect(parsedAgain.assessments[0]?.socraticQuestion).toBe('如何破局？');
       expect(parsedAgain.assessments[0]?.microFocusIds).toEqual(['timing', 'endurance']);
       expect(parsedAgain.playerProfile.nickname).toBe('盘锋老友');
       expect(parsedAgain.playerProfile.jerseyNumber).toBe('25');
@@ -187,6 +199,10 @@ describe('备份迁移与无损导入导出 (backupMigration.ts)', () => {
       expect(parsedAgain.customThemes[0]?.name).toBe('松烟冷曜');
       expect(parsedAgain.activeMicroFocusIds).toEqual(['timing', 'endurance']);
       expect(parsedAgain.preferences.themeMode).toBe('dark');
+      expect(parsedAgain.chapters).toHaveLength(1);
+      expect(parsedAgain.activeMicroPacts).toHaveLength(1);
+      expect(parsedAgain.fieldPulses).toHaveLength(1);
+      expect(parsedAgain.teamCapsules).toEqual(['UW3.XXX']);
     });
   });
 

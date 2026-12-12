@@ -7,17 +7,22 @@ import {
   Compass,
   Edit3,
   KeyRound,
+  MessageCircleHeart,
   RefreshCw,
+  Save,
   Sparkles,
   Square,
   X,
 } from 'lucide-react';
-import type { AbilityId, AssessmentRecord } from '../../types/domain';
+import type { AbilityId, AssessmentRecord, MicroPact } from '../../types/domain';
 import { ABILITIES, ABILITY_MAP } from '../../constants/abilities';
 import { createTranslator } from '../../constants/i18n';
 import { useApp } from '../../context/AppContext';
 import { parseAiCoachOutput } from '../../lib/aiParser';
-import { streamAiCoachAnalysis } from '../../services/aiCoachService';
+import {
+  requestSocraticFollowUp,
+  streamAiCoachAnalysis,
+} from '../../services/aiCoachService';
 
 export interface AiCoachPanelProps {
   /** 当前评估记录 */
@@ -27,21 +32,31 @@ export interface AiCoachPanelProps {
 }
 
 /**
- * AI 飞盘正念教练面板组件
- * 支持：一句判词（<=35字）行内点击润色、SSE 流式 Markdown 教练复盘阅读、
- * 随时中断与强制重算、缺失密钥友好引导设置，以及一键锁定 1~3 项本周期微焦点能力。
+ * AI 飞盘正念教练面板组件（v3 苏格拉底全上下文版）
+ * 支持：
+ * 1. 全上下文注入（场上角色、当前篇章、10分+当前档双锚点、近 3 次趋势、上周期微契约与草地脉冲）；
+ * 2. 一句判词（<=35字）行内点击润色并同步至分享海报；
+ * 3. 苏格拉底「教练灵魂一问」独立文楷引言卡片，支持纯本地离线保存玩家自省回应，或在线请求教练 1 轮温暖回响；
+ * 4. 结构化微契约提案展示与一键采纳（连同具体场景触发微动作落入主页）。
  */
 export function AiCoachPanel({
   assessment,
   comparisonAssessment = null,
 }: AiCoachPanelProps) {
   const {
+    assessments,
     preferences,
     goalSettings,
     aiSettings,
+    playerProfile,
+    currentChapter,
     activeMicroFocusIds,
+    activeMicroPacts,
+    fieldPulses,
     setActiveMicroFocusIds,
+    saveMicroPacts,
     updateAssessmentVerdict,
+    saveAssessmentReflection,
     reloadAllData,
     navigate,
   } = useApp();
@@ -64,37 +79,67 @@ export function AiCoachPanel({
   const [isMissingKeyError, setIsMissingKeyError] = useState<boolean>(false);
   const [adoptedFeedback, setAdoptedFeedback] = useState<boolean>(false);
 
-  const abortRef = useRef<AbortController | null>(null);
+  // 苏格拉底灵魂一问：玩家内心回应与教练单轮回响状态
+  const [socraticReplyDraft, setSocraticReplyDraft] = useState<string>(
+    assessment.socraticReply ?? '',
+  );
+  const [localCoachFollowUp, setLocalCoachFollowUp] = useState<string>(
+    assessment.coachFollowUp ?? '',
+  );
+  const [replySavedFeedback, setReplySavedFeedback] = useState<boolean>(false);
+  const [isFollowingUp, setIsFollowingUp] = useState<boolean>(false);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
 
-  // 当外部切换评估记录时同步本地状态
+  const abortRef = useRef<AbortController | null>(null);
+  const followUpAbortRef = useRef<AbortController | null>(null);
+
+  // 当外部切换评估记录时同步全部本地草稿状态
   useEffect(() => {
     setVerdictDraft(assessment.aiVerdict ?? '');
     setStreamMarkdown(assessment.aiAnalysisContent ?? '');
+    setSocraticReplyDraft(assessment.socraticReply ?? '');
+    setLocalCoachFollowUp(assessment.coachFollowUp ?? '');
     setIsEditingVerdict(false);
     setErrorMsg(null);
     setIsMissingKeyError(false);
     setAdoptedFeedback(false);
+    setReplySavedFeedback(false);
+    setFollowUpError(null);
   }, [
     assessment.id,
     assessment.aiVerdict,
     assessment.aiAnalysisContent,
+    assessment.socraticReply,
+    assessment.coachFollowUp,
   ]);
 
-  // 组件卸载时清理进行中的流式请求
+  // 组件卸载时清理进行中的流式或追问请求
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      followUpAbortRef.current?.abort();
     };
   }, []);
 
-  // 从当前完整或流式 Markdown 中提取结构化判词与推荐微焦点
+  // 从当前完整或流式 Markdown 中提取结构化判词、灵魂一问与推荐微契约
   const parsedOutput = useMemo(
     () => parseAiCoachOutput(streamMarkdown),
     [streamMarkdown],
   );
 
+  // 解析有效的苏格拉底灵魂一问（优先取当前 Markdown 解析结果，回退取已持久化字段）
+  const effectiveSocraticQuestion = useMemo(() => {
+    return (
+      parsedOutput.socraticQuestion.trim() ||
+      (assessment.socraticQuestion ?? '').trim()
+    );
+  }, [assessment.socraticQuestion, parsedOutput.socraticQuestion]);
+
   // 若 AI 尚未输出推荐能力，回退提取当前得分最低的 2 项短板能力作为温和建议
   const recommendedFocusIds = useMemo<AbilityId[]>(() => {
+    if (parsedOutput.suggestedMicroPacts.length > 0) {
+      return parsedOutput.suggestedMicroPacts.map((item) => item.abilityId);
+    }
     if (parsedOutput.suggestedMicroFocusIds.length > 0) {
       return parsedOutput.suggestedMicroFocusIds;
     }
@@ -117,6 +162,7 @@ export function AiCoachPanel({
     assessment.microFocusIds,
     assessment.scores,
     parsedOutput.suggestedMicroFocusIds,
+    parsedOutput.suggestedMicroPacts,
   ]);
 
   const effectiveVerdict =
@@ -134,7 +180,7 @@ export function AiCoachPanel({
     setIsEditingVerdict(false);
   };
 
-  // 触发或重新触发流式 AI 教练复盘
+  // 触发或重新触发流式全上下文 AI 教练复盘
   const handleRunAnalysis = async (forceRefresh = false): Promise<void> => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -154,6 +200,11 @@ export function AiCoachPanel({
         goalSettings,
         comparisonAssessment,
         userSettings: aiSettings,
+        playerProfile,
+        currentChapter,
+        recentAssessments: assessments.slice(0, 3),
+        activeMicroPacts,
+        recentFieldPulses: fieldPulses.slice(0, 8),
         forceRefresh,
         signal: controller.signal,
         onChunk: (accumulatedText) => {
@@ -191,21 +242,119 @@ export function AiCoachPanel({
     setIsGenerating(false);
   };
 
-  const handleAdoptMicroFocus = async (): Promise<void> => {
-    if (recommendedFocusIds.length === 0) {
+  // 纯本地保存玩家对「灵魂一问」的内心自省回应（零网络/零密钥永久可用）
+  const handleSaveSocraticReply = async (): Promise<void> => {
+    const cleanReply = socraticReplyDraft.trim();
+    await saveAssessmentReflection(assessment.id, {
+      socraticQuestion: effectiveSocraticQuestion || undefined,
+      socraticReply: cleanReply,
+    });
+    setReplySavedFeedback(true);
+    setTimeout(() => {
+      setReplySavedFeedback(false);
+    }, 2400);
+  };
+
+  // 请求 AI 教练对玩家的自省回应做一轮温暖回响点拨
+  const handleAskCoachFollowUp = async (): Promise<void> => {
+    const cleanReply = socraticReplyDraft.trim();
+    if (!cleanReply || !effectiveSocraticQuestion || isFollowingUp) {
       return;
     }
-    await setActiveMicroFocusIds(recommendedFocusIds);
+
+    followUpAbortRef.current?.abort();
+    const controller = new AbortController();
+    followUpAbortRef.current = controller;
+
+    setIsFollowingUp(true);
+    setFollowUpError(null);
+
+    try {
+      // 先将玩家自省内容本地落盘，确保即便无密钥或断网亦绝不丢失
+      await saveAssessmentReflection(assessment.id, {
+        socraticQuestion: effectiveSocraticQuestion,
+        socraticReply: cleanReply,
+      });
+
+      const followUpText = await requestSocraticFollowUp({
+        assessment,
+        question: effectiveSocraticQuestion,
+        playerReply: cleanReply,
+        playerProfile,
+        userSettings: aiSettings,
+        signal: controller.signal,
+      });
+
+      setLocalCoachFollowUp(followUpText);
+      await saveAssessmentReflection(assessment.id, {
+        socraticQuestion: effectiveSocraticQuestion,
+        socraticReply: cleanReply,
+        coachFollowUp: followUpText,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      setFollowUpError(errorObj.message || t('aiCoachError'));
+    } finally {
+      if (followUpAbortRef.current === controller) {
+        setIsFollowingUp(false);
+        followUpAbortRef.current = null;
+      }
+    }
+  };
+
+  // 一键采纳推荐项为本周期场上微契约（若有结构化微动作则连同 cueAndAction 一并持久化）
+  const handleAdoptMicroPacts = async (): Promise<void> => {
+    if (parsedOutput.suggestedMicroPacts.length > 0) {
+      const nowIso = new Date().toISOString();
+      const nextPacts: MicroPact[] = parsedOutput.suggestedMicroPacts
+        .slice(0, 3)
+        .map((item) => ({
+          abilityId: item.abilityId,
+          cueAndAction: item.cueAndAction,
+          createdAt: nowIso,
+        }));
+      await saveMicroPacts(nextPacts);
+    } else if (recommendedFocusIds.length > 0) {
+      await setActiveMicroFocusIds(recommendedFocusIds);
+    } else {
+      return;
+    }
+
     setAdoptedFeedback(true);
     setTimeout(() => {
       setAdoptedFeedback(false);
     }, 2400);
   };
 
-  const isAlreadyMatchingFocus =
-    recommendedFocusIds.length > 0 &&
-    recommendedFocusIds.length === activeMicroFocusIds.length &&
-    recommendedFocusIds.every((id) => activeMicroFocusIds.includes(id));
+  // 判断当前主页激活的微契约是否已与推荐提案完全一致
+  const isAlreadyMatchingPacts = useMemo(() => {
+    if (parsedOutput.suggestedMicroPacts.length > 0) {
+      const target = parsedOutput.suggestedMicroPacts.slice(0, 3);
+      if (target.length !== activeMicroPacts.length) {
+        return false;
+      }
+      return target.every((proposal) =>
+        activeMicroPacts.some(
+          (active) =>
+            active.abilityId === proposal.abilityId &&
+            active.cueAndAction === proposal.cueAndAction,
+        ),
+      );
+    }
+    return (
+      recommendedFocusIds.length > 0 &&
+      recommendedFocusIds.length === activeMicroFocusIds.length &&
+      recommendedFocusIds.every((id) => activeMicroFocusIds.includes(id))
+    );
+  }, [
+    activeMicroFocusIds,
+    activeMicroPacts,
+    parsedOutput.suggestedMicroPacts,
+    recommendedFocusIds,
+  ]);
 
   return (
     <section
@@ -330,7 +479,9 @@ export function AiCoachPanel({
             <button
               type="button"
               onClick={() => {
-                setVerdictDraft(assessment.aiVerdict ?? parsedOutput.verdict ?? '');
+                setVerdictDraft(
+                  assessment.aiVerdict ?? parsedOutput.verdict ?? '',
+                );
                 setIsEditingVerdict(true);
               }}
               className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -401,7 +552,9 @@ export function AiCoachPanel({
         ) : (
           <p
             onClick={() => {
-              setVerdictDraft(assessment.aiVerdict ?? parsedOutput.verdict ?? '');
+              setVerdictDraft(
+                assessment.aiVerdict ?? parsedOutput.verdict ?? '',
+              );
               setIsEditingVerdict(true);
             }}
             title={lang === 'zh' ? '点击编辑专属判词' : 'Click to edit verdict'}
@@ -423,9 +576,7 @@ export function AiCoachPanel({
         >
           <div className="space-y-1">
             <p className="font-medium text-[var(--text-primary)]">
-              {isMissingKeyError
-                ? t('aiCoachMissingKey')
-                : t('aiCoachError')}
+              {isMissingKeyError ? t('aiCoachMissingKey') : t('aiCoachError')}
             </p>
             <p className="text-xs text-[var(--text-secondary)]">{errorMsg}</p>
           </div>
@@ -440,7 +591,9 @@ export function AiCoachPanel({
               }}
             >
               <KeyRound size={14} strokeWidth={1.75} />
-              <span>{lang === 'zh' ? '前往设置 API Key' : 'Configure API Key'}</span>
+              <span>
+                {lang === 'zh' ? '前往设置 API Key' : 'Configure API Key'}
+              </span>
             </button>
           )}
         </div>
@@ -469,75 +622,237 @@ export function AiCoachPanel({
                 className="inline-block h-2 w-2 animate-pulse rounded-full"
                 style={{ backgroundColor: 'var(--brand-accent)' }}
               />
-              <span>{lang === 'zh' ? '正在流式撰写...' : 'Streaming insights...'}</span>
+              <span>
+                {lang === 'zh' ? '正在流式撰写...' : 'Streaming insights...'}
+              </span>
             </div>
           )}
         </div>
       )}
 
-      {/* 推荐微焦点一键锁定栏 */}
+      {/* 苏格拉底「教练灵魂一问（Socratic Mirror）」文楷引言与自省对话闭环 */}
+      {effectiveSocraticQuestion && (
+        <div
+          className="rounded-xl border p-4 sm:p-5 space-y-4"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--brand-accent)]">
+              <MessageCircleHeart size={15} strokeWidth={1.75} />
+              <span>{t('socraticCardTitle')}</span>
+            </div>
+            <blockquote
+              className="font-editorial border-l-2 pl-3.5 text-base sm:text-lg leading-relaxed text-[var(--text-primary)]"
+              style={{ borderColor: 'var(--brand-accent)' }}
+            >
+              “{effectiveSocraticQuestion}”
+            </blockquote>
+          </div>
+
+          {/* 玩家本地自省回应框（离线永久可存） */}
+          <div className="space-y-2.5">
+            <label
+              htmlFor={`socratic-reply-${assessment.id}`}
+              className="block text-xs font-medium text-[var(--text-secondary)]"
+            >
+              {t('socraticReplyLabel')}
+            </label>
+            <textarea
+              id={`socratic-reply-${assessment.id}`}
+              rows={3}
+              value={socraticReplyDraft}
+              onChange={(e) => setSocraticReplyDraft(e.target.value)}
+              placeholder={t('socraticReplyPlaceholder')}
+              className="font-editorial w-full rounded-xl border p-3 text-sm outline-none transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleSaveSocraticReply();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {replySavedFeedback ? (
+                    <Check size={13} strokeWidth={2} />
+                  ) : (
+                    <Save size={13} strokeWidth={1.75} />
+                  )}
+                  <span>
+                    {replySavedFeedback
+                      ? t('socraticReplySaved')
+                      : t('socraticSaveReply')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!socraticReplyDraft.trim() || isFollowingUp}
+                  onClick={() => {
+                    void handleAskCoachFollowUp();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-opacity disabled:opacity-45"
+                  style={{
+                    backgroundColor: 'var(--brand-accent)',
+                    color: 'var(--bg-surface)',
+                  }}
+                >
+                  {isFollowingUp ? (
+                    <RefreshCw
+                      size={13}
+                      strokeWidth={1.75}
+                      className="animate-spin"
+                    />
+                  ) : (
+                    <Sparkles size={13} strokeWidth={1.75} />
+                  )}
+                  <span>
+                    {isFollowingUp
+                      ? t('socraticCoachFollowingUp')
+                      : t('socraticAskCoachFollowUp')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {followUpError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs text-[var(--text-secondary)]" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+                <span>{followUpError}</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('settings')}
+                  className="font-semibold underline"
+                  style={{ color: 'var(--brand-accent)' }}
+                >
+                  {lang === 'zh' ? '配置 API Key' : 'API Settings'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 教练单轮温暖点拨回响 */}
+          {(localCoachFollowUp || assessment.coachFollowUp) && (
+            <div
+              className="rounded-xl border p-3.5 space-y-1.5"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <div className="text-[11px] font-semibold text-[var(--brand-accent)]">
+                {t('socraticCoachFollowUpTitle')}
+              </div>
+              <p className="font-editorial text-sm leading-relaxed text-[var(--text-primary)]">
+                {localCoachFollowUp || assessment.coachFollowUp}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 本周期微契约提案展示与一键采纳栏 */}
       {recommendedFocusIds.length > 0 && (
         <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3"
+          className="rounded-xl border p-4 space-y-3"
           style={{
             borderColor: 'var(--border-subtle)',
             backgroundColor: 'var(--bg-surface)',
           }}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)]">
-              <Compass size={14} strokeWidth={1.75} />
-              <span>
-                {parsedOutput.suggestedMicroFocusIds.length > 0
-                  ? lang === 'zh'
-                    ? '教练建议聚焦：'
-                    : 'Coach Focus:'
-                  : lang === 'zh'
-                    ? '当前短板建议：'
-                    : 'Suggested Focus:'}
-              </span>
-            </span>
-            {recommendedFocusIds.map((abilityId) => {
-              const meta = ABILITY_MAP[abilityId];
-              return (
-                <span
-                  key={abilityId}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <span>{lang === 'zh' ? meta.nameZh : meta.nameEn}</span>
-                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                    {(assessment.scores[abilityId] ?? 0).toFixed(1)}
-                  </span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-secondary)]">
+                <Compass size={14} strokeWidth={1.75} />
+                <span>
+                  {parsedOutput.suggestedMicroPacts.length > 0 ||
+                  parsedOutput.suggestedMicroFocusIds.length > 0
+                    ? lang === 'zh'
+                      ? '教练微契约提案：'
+                      : 'Coach Micro-Pact Proposals:'
+                    : lang === 'zh'
+                      ? '当前短板建议：'
+                      : 'Suggested Focus:'}
                 </span>
-              );
-            })}
+              </span>
+
+              {recommendedFocusIds.map((abilityId) => {
+                const meta = ABILITY_MAP[abilityId];
+                return (
+                  <span
+                    key={abilityId}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <span>{lang === 'zh' ? meta.nameZh : meta.nameEn}</span>
+                    <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                      {(assessment.scores[abilityId] ?? 0).toFixed(1)}
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void handleAdoptMicroPacts();
+              }}
+              disabled={isAlreadyMatchingPacts && !adoptedFeedback}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-65"
+              style={{
+                borderColor: 'var(--brand-accent)',
+                color: 'var(--brand-accent)',
+              }}
+            >
+              <Check size={13} strokeWidth={1.75} />
+              <span>
+                {adoptedFeedback || isAlreadyMatchingPacts
+                  ? t('aiCoachAdoptedNotice')
+                  : t('aiCoachAdoptMicroPacts')}
+              </span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              void handleAdoptMicroFocus();
-            }}
-            disabled={isAlreadyMatchingFocus && !adoptedFeedback}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-65"
-            style={{
-              borderColor: 'var(--brand-accent)',
-              color: 'var(--brand-accent)',
-            }}
-          >
-            <Check size={13} strokeWidth={1.75} />
-            <span>
-              {adoptedFeedback || isAlreadyMatchingFocus
-                ? lang === 'zh'
-                  ? '已锁定为本周期微焦点'
-                  : 'Locked as Active Focus'
-                : t('aiCoachAdoptMicroFocus')}
-            </span>
-          </button>
+          {/* 若解析出了具体场景触发微动作，清晰列出预览 */}
+          {parsedOutput.suggestedMicroPacts.length > 0 && (
+            <div className="space-y-1.5 pt-0.5">
+              {parsedOutput.suggestedMicroPacts.slice(0, 3).map((pact) => {
+                const meta = ABILITY_MAP[pact.abilityId];
+                return (
+                  <div
+                    key={pact.abilityId}
+                    className="rounded-lg px-3 py-2 text-xs"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {lang === 'zh' ? meta.nameZh : meta.nameEn}：
+                    </span>
+                    <span className="font-editorial text-[var(--text-secondary)]">
+                      {pact.cueAndAction}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

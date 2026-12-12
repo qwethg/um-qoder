@@ -15,7 +15,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ABILITIES, CATEGORY_META } from '../constants/abilities';
+import { ABILITIES, CATEGORY_META, HORIZON_ARCHETYPE_PRESETS } from '../constants/abilities';
+import type { HorizonArchetypeId } from '../types/domain';
 import { PRESET_RADAR_THEMES } from '../constants/themes';
 import {
   AI_PROVIDERS,
@@ -65,6 +66,9 @@ export function GoalsAndSettingsPage({
     exportBackupJson,
     importBackupJson,
     clearAllData,
+    currentChapter,
+    elevateHorizonChapter,
+    applyHorizonArchetype,
   } = useApp();
 
   const isZh = preferences.language === 'zh';
@@ -218,12 +222,144 @@ export function GoalsAndSettingsPage({
     }
   };
 
+  // 5. 理想篇章状态
+  const [showElevateForm, setShowElevateForm] = useState(false);
+  const [newChapterTitle, setNewChapterTitle] = useState('');
+  const [newChapterVision, setNewChapterVision] = useState('');
+  const [newChapterArchetype, setNewChapterArchetype] = useState<Exclude<HorizonArchetypeId, 'custom'> | 'custom'>('custom');
+
+  const handleElevateChapter = async () => {
+    if (!newChapterTitle.trim()) return;
+    await elevateHorizonChapter({
+      title: newChapterTitle.trim(),
+      visionNote: newChapterVision.trim() || undefined,
+      archetypeId: newChapterArchetype,
+    });
+    setShowElevateForm(false);
+    setNewChapterTitle('');
+    setNewChapterVision('');
+    setNewChapterArchetype('custom');
+    setLocalGoals({ ...getGoalDescriptions(selectedAbilityId) });
+  };
+
   // ==================== 1. 目标设定编辑器 ====================
   const renderGoals = () => {
     const selectedAbility = ABILITIES.find((a) => a.id === selectedAbilityId)!;
 
     return (
       <div className="space-y-6">
+        {/* 当前理想篇章控制卡 */}
+        <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <Target className="w-4 h-4 text-[var(--brand-accent)]" />
+                <span>当前理想篇章（Horizon Chapter）</span>
+              </h3>
+              <div className="mt-2 text-base font-semibold text-[var(--text-primary)]">
+                第 {currentChapter.chapterNumber} 篇章 · {currentChapter.title}
+              </div>
+              {currentChapter.visionNote && (
+                <p className="mt-1 text-xs text-[var(--text-secondary)] italic font-editorial">
+                  "{currentChapter.visionNote}"
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowElevateForm(!showElevateForm)}
+              className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-[var(--brand-accent)] text-white hover:opacity-90 transition-all"
+            >
+              开启新篇章（标尺升维）
+            </button>
+          </div>
+
+          {showElevateForm && (
+            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3 text-xs">
+              <div>
+                <label className="block text-[var(--text-muted)] mb-1">新篇章标题</label>
+                <input
+                  type="text"
+                  placeholder="如：第二篇章 · 进阶突破"
+                  value={newChapterTitle}
+                  onChange={(e) => setNewChapterTitle(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--text-muted)] mb-1">愿景寄语 (可选)</label>
+                <input
+                  type="text"
+                  placeholder="这一阶段想成为怎样的自己"
+                  value={newChapterVision}
+                  onChange={(e) => setNewChapterVision(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--text-muted)] mb-1">顺带应用心境原型</label>
+                <select
+                  value={newChapterArchetype}
+                  onChange={(e) => setNewChapterArchetype(e.target.value as Exclude<HorizonArchetypeId, 'custom'> | 'custom')}
+                  className="w-full p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                >
+                  <option value="custom">不应用预设 (保留当前 10 分定义)</option>
+                  <option value="pickup_joy">草地享乐</option>
+                  <option value="club_contender">进阶突破</option>
+                  <option value="elite_competitor">竞技巅峰</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowElevateForm(false)}
+                  className="px-4 py-1.5 rounded-lg text-[var(--text-secondary)] border border-[var(--border-subtle)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleElevateChapter()}
+                  className="px-4 py-1.5 rounded-lg bg-[var(--brand-accent)] text-white font-medium"
+                >
+                  确认升维
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 一键载入心境原型预设包 */}
+        <div className="p-5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-3">
+          <h3 className="text-sm font-bold text-[var(--text-primary)]">
+            一键载入心境原型预设包
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {HORIZON_ARCHETYPE_PRESETS.map((preset) => (
+              <div key={preset.id} className="p-3 border border-[var(--border-subtle)] rounded-xl bg-[var(--bg-canvas)]">
+                <div className="font-semibold text-xs text-[var(--text-primary)]">
+                  {preset.nameZh}
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)] mt-1 mb-2 h-8">
+                  {preset.descZh}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (window.confirm(`确定载入「${preset.nameZh}」预设吗？这将覆盖你当前的目标设定。`)) {
+                      await applyHorizonArchetype(preset.id as Exclude<HorizonArchetypeId, 'custom'>);
+                      setLocalGoals({ ...getGoalDescriptions(selectedAbilityId) });
+                    }
+                  }}
+                  className="w-full py-1.5 text-[11px] font-medium rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--brand-accent)] hover:text-white transition-colors"
+                >
+                  应用预设
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
           <div>
             <h2 className="text-lg font-bold text-[var(--text-primary)]">
@@ -478,6 +614,9 @@ export function GoalsAndSettingsPage({
                 }
                 className="w-full p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
               >
+                <option value="sync-100">
+                  {t('shareScaleSync', 'SYNC 理想契合分 (0-99)')}
+                </option>
                 <option value="classic-10">
                   {t('shareScaleClassic', '0-10 经典十分制')}
                 </option>

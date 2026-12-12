@@ -4,6 +4,7 @@ import type {
   Point2D,
   WheelLabelAnchor,
 } from '../types/domain';
+import { ABILITIES } from '../constants/abilities';
 
 /**
  * Ultimate Wheel v2 正十二边形蛛网与 10 阶等腰梯形花瓣几何引擎
@@ -38,131 +39,9 @@ const SIN_15 = Math.sin(HALF_SECTOR_RAD);
 const TAN_15 = Math.tan(HALF_SECTOR_RAD);
 
 /**
- * 内置标准顺时针 12 项极限飞盘核心能力定义（Spec §4.1 自包含兜底常量）
- * 12 点钟方向起顺时针编号 0..11，支持组件与海报渲染器零外部常量依赖独立运行
+ * 标准顺时针 12 项极限飞盘核心能力定义（直接复用 abilities.ts 单一权威源，Spec §2.1）
  */
-export const DEFAULT_WHEEL_ABILITIES: readonly AbilityDefinition[] = [
-  {
-    id: 'running_jumping',
-    order: 0,
-    category: 'athleticism',
-    pillar: 'ATH',
-    nameZh: '跑跳',
-    nameEn: 'Running & Jumping',
-    descZh: '直线冲刺速度、爆发力与高空争盘弹跳表现',
-    descEn: 'Sprint speed, explosive acceleration, and vertical leap in aerial contests',
-  },
-  {
-    id: 'agility',
-    order: 1,
-    category: 'athleticism',
-    pillar: 'ATH',
-    nameZh: '灵敏',
-    nameEn: 'Agility',
-    descZh: '急停变向、步频切换与身体重心控制能力',
-    descEn: 'Sharp cuts, rapid footwork transitions, and center-of-gravity control',
-  },
-  {
-    id: 'endurance',
-    order: 2,
-    category: 'athleticism',
-    pillar: 'ATH',
-    nameZh: '体力',
-    nameEn: 'Endurance',
-    descZh: '多回合高强度跑动与锦标赛末段体能维持',
-    descEn: 'Sustained high-intensity points and late-tournament stamina retention',
-  },
-  {
-    id: 'spatial_awareness',
-    order: 3,
-    category: 'awareness',
-    pillar: 'AWR',
-    nameZh: '空间感',
-    nameEn: 'Spatial Awareness',
-    descZh: '对有效空当、跑位走廊与攻防阵型空间的感知',
-    descEn: 'Reading open lanes, cutting spaces, and offensive/defensive spacing',
-  },
-  {
-    id: 'timing',
-    order: 4,
-    category: 'awareness',
-    pillar: 'AWR',
-    nameZh: '时机感',
-    nameEn: 'Timing',
-    descZh: '启动切入、出手衔接与协防补位的节奏拿捏',
-    descEn: 'Initiating cuts, release synchronization, and help-defense timing',
-  },
-  {
-    id: 'game_iq',
-    order: 5,
-    category: 'awareness',
-    pillar: 'AWR',
-    nameZh: '明智',
-    nameEn: 'Game IQ',
-    descZh: '战术理解、风险权衡与场上最优决策选择',
-    descEn: 'Tactical comprehension, risk-reward judgment, and smart decision making',
-  },
-  {
-    id: 'throwing',
-    order: 6,
-    category: 'technique',
-    pillar: 'TEC',
-    nameZh: '传盘',
-    nameEn: 'Throwing',
-    descZh: '正反手出盘稳定性、破防角度与中远距离控制',
-    descEn: 'Forehand/backhand consistency, break-mark angles, and huck precision',
-  },
-  {
-    id: 'catching',
-    order: 7,
-    category: 'technique',
-    pillar: 'TEC',
-    nameZh: '接盘/读盘',
-    nameEn: 'Catching/Reading',
-    descZh: '飞行轨迹预判、风向读盘与对抗下稳健接盘',
-    descEn: 'Disc flight trajectory reading, wind judgment, and contested catching',
-  },
-  {
-    id: 'marking',
-    order: 8,
-    category: 'technique',
-    pillar: 'TEC',
-    nameZh: '盯防',
-    nameEn: 'Marking',
-    descZh: '封锁持盘手出盘线路、脚步响应与合法施压',
-    descEn: 'Force discipline on the thrower, footwork reactivity, and active pressure',
-  },
-  {
-    id: 'defending',
-    order: 9,
-    category: 'technique',
-    pillar: 'TEC',
-    nameZh: '跟防',
-    nameEn: 'Defending',
-    descZh: '一对一紧逼选位、路线封堵与安全断盘能力',
-    descEn: 'Downfield positioning, lane denial, and clean defensive bids',
-  },
-  {
-    id: 'teamwork',
-    order: 10,
-    category: 'mind',
-    pillar: 'MNT',
-    nameZh: '团队',
-    nameEn: 'Teamwork',
-    descZh: '场上呼应沟通、无球奉献与彼此信任联结',
-    descEn: 'On-field communication, selfless clearing, and mutual team trust',
-  },
-  {
-    id: 'mentality',
-    order: 11,
-    category: 'mind',
-    pillar: 'MNT',
-    nameZh: '心态',
-    nameEn: 'Mentality',
-    descZh: '逆境与失误后的情绪自洽、专注度与飞盘精神',
-    descEn: 'Composure after turnovers, clutch focus, and Spirit of the Game',
-  },
-] as const;
+export const DEFAULT_WHEEL_ABILITIES: readonly AbilityDefinition[] = ABILITIES;
 
 /** 数值区间钳制辅助函数 */
 function clamp(value: number, min: number, max: number): number {
