@@ -8,4 +8,6 @@
 
 ## 阶段进展
 - [x] **任务 0**：四项基线核验通过，精读 `specs` 与 `plans` 两份冻结文档。
-- [x] **任务 1**：霞鹜文楷字库迁入 `public/fonts/LXGWWenKaiGBLite-Regular.ttf`（`11924540` 字节）；清理主线旧 Flutter 目录与 `.hive/.lock/.log/nul`；完成 Vite 6 + React 19 + TS strict + Tailwind v4 + Vitest + PWA 初始化与依赖安装；冻结 `src/types/domain.ts`，`npm --prefix UW-qoder run typecheck` 与 `lint` 均退出码 `0`。
+- [x] **任务 1**：霞鹜文楷字库迁入 `public/fonts/LXGWWenKaiGBLite-Regular.ttf`（`11924540` 字节）；清理主线旧 Flutter 目录与 `.hive/.lock/.log/nul`；完成 Vite 6 + React 19 + TS strict + Tailwind v4 + Vitest + PWA 初始化与依赖安装；冻结 `src/types/domain.ts`，`npm --prefix UW-qoder run typecheck` 与 `lint` 均退出码 `0`（提交 `a7ace29`）。
+- [x] **任务 2**：三条并行轨道全部完成并通过门禁（`typecheck` / `lint` / `test` 全退出码 `0`，5 套测试共 **42 项通过，`skipped/todo = 0`**），完成 `tests/backupMigration.test.ts` 红（1 failed）→ 绿（42 passed）反向验证。
+- [ ] **任务 3（进行中）**：启动阶段三多模型协同合龙：`track-a`（Gemini 4 Carbon High）实现 `AppContext`、`AiCoachPanel`、`DashboardPage`、`AssessStudioPage`、`ShareStudioPage`；`track-b`（Gemini 3.8 Flash High）实现 `WelcomeGuidePage`、`HistoryPage`、`GoalsAndSettingsPage`；`track-c`（Gemini 3.8 Flash High）实现 `App.tsx`、`main.tsx` 及 `deploy.yml`（保 `cname: um-wheel.off-beat.cn`）、`vercel.json`、`netlify.toml`、`README.md`。

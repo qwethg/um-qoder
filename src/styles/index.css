@@ -1,0 +1,298 @@
+@import "tailwindcss";
+
+/**
+ * Ultimate Wheel v2（飞盘之轮 · 现代 Web 重制版）
+ * 「昼省 · 夜芒」双态设计系统、三层混排字体栈与静态宣纸噪点肌理样式表
+ */
+
+/* ==========================================================================
+   1. 自定义中文字体载入（霞鹜文楷 GB 轻便版 · 继承自原 Flutter 版人文楷体）
+   ========================================================================== */
+@font-face {
+  font-family: 'LXGWWenKaiGBLite';
+  src: url('/fonts/LXGWWenKaiGBLite-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ==========================================================================
+   2. 主题色彩语义令牌（CSS Custom Properties）
+   ========================================================================== */
+
+/* 昼 · 宣纸编辑态（默认与明亮主题） */
+:root,
+[data-theme="light"] {
+  /* 页面主画布（宣纸暖底） */
+  --bg-canvas: #F8F6F1;
+  /* 一级表面与卡片底色（纯净白） */
+  --bg-surface: #FFFFFF;
+  /* 次级内嵌底色与滑轨底槽（微温灰） */
+  --bg-subtle: #F0EDE6;
+  /* 浮动层与顶栏胶囊（高通透雾面） */
+  --bg-elevated: rgba(255, 255, 255, 0.88);
+
+  /* 主文本（石墨黑，非纯黑 #000） */
+  --text-primary: #17181A;
+  /* 次级说明文本（松针灰） */
+  --text-secondary: #5A5E66;
+  /* 弱化占位与时间戳（薄雾灰） */
+  --text-muted: #8C919C;
+
+  /* 细分割线（极浅线） */
+  --border-subtle: rgba(23, 24, 26, 0.08);
+  /* 激活与聚焦描边（适度线） */
+  --border-strong: rgba(23, 24, 26, 0.18);
+
+  /* 核心品牌交互色（松烟青） */
+  --brand-accent: #2F504C;
+  /* 进步增长增量色（温和松林绿，不刺眼） */
+  --delta-up: #2B7A5B;
+  /* 回退反思减量色（温和赭石红，不制造焦虑） */
+  --delta-down: #B85A48;
+}
+
+/* 夜 · 黑曜实验室（暗夜深色主题） */
+[data-theme="dark"] {
+  /* 页面主画布（深邃黑曜石，非纯黑 #000） */
+  --bg-canvas: #0B0E14;
+  /* 一级表面与卡片底色（幽夜深蓝黑） */
+  --bg-surface: #121722;
+  /* 次级内嵌底色与滑轨底槽（冷岩灰蓝） */
+  --bg-subtle: #182030;
+  /* 浮动层与顶栏胶囊（黑曜雾面） */
+  --bg-elevated: rgba(18, 23, 34, 0.88);
+
+  /* 主文本（冷霜白） */
+  --text-primary: #EDF1F7;
+  /* 次级说明文本（月光银蓝） */
+  --text-secondary: #93A0B8;
+  /* 弱化占位与时间戳（幽影蓝灰） */
+  --text-muted: #5B677D;
+
+  /* 细分割线（幽冷细线） */
+  --border-subtle: rgba(237, 241, 247, 0.08);
+  /* 激活与聚焦描边（冷光轮廓线） */
+  --border-strong: rgba(237, 241, 247, 0.18);
+
+  /* 核心品牌交互色（冷曜青） */
+  --brand-accent: #58B8AC;
+  /* 进步增长增量色（冷曜荧绿） */
+  --delta-up: #4CC39A;
+  /* 回退反思减量色（冷曜珊瑚红） */
+  --delta-down: #E07A68;
+}
+
+/* ==========================================================================
+   3. 三层混排字体栈定义
+   ========================================================================== */
+:root {
+  /* 第一层：现代无衬线界面骨架 */
+  --font-sans: 'Plus Jakarta Sans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  /* 第二层：几何等宽竞技数字与维度代号 */
+  --font-mono: 'JetBrains Mono', 'Space Grotesk', ui-monospace, SFMono-Regular, monospace;
+  /* 第三层：人文哲思与随笔楷体 */
+  --font-editorial: 'LXGWWenKaiGBLite', 'Songti SC', 'STSong', serif;
+}
+
+/* ==========================================================================
+   4. Tailwind CSS v4 主题集成映射
+   ========================================================================== */
+@theme {
+  --font-sans: 'Plus Jakarta Sans', 'PingFang SC', 'HarmonyOS Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Space Grotesk', ui-monospace, SFMono-Regular, monospace;
+  --font-editorial: 'LXGWWenKaiGBLite', 'Songti SC', 'STSong', serif;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-elevated: var(--bg-elevated);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-brand-accent: var(--brand-accent);
+  --color-delta-up: var(--delta-up);
+  --color-delta-down: var(--delta-down);
+}
+
+/* ==========================================================================
+   5. 全局基础结构与宣纸噪点肌理覆盖层
+   ========================================================================== */
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  position: relative;
+  transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 宣纸级微噪点物理肌理（2.5% 不透明度无阻挡静态蒙层，赋予界面纸本触感） */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  opacity: 0.025;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+}
+
+/* ==========================================================================
+   6. 字体实用类
+   ========================================================================== */
+/* 人文楷体书写修饰类（用于金句、随笔与哲学指南） */
+.font-editorial {
+  font-family: var(--font-editorial);
+  letter-spacing: 0.02em;
+}
+
+/* 竞技等宽数字与分值专用类（开启表格等宽数字排版） */
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* ==========================================================================
+   7. 飞盘之轮专属平滑滑动条（uw-slider）
+   ========================================================================== */
+.uw-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 8px;
+  background: var(--bg-subtle);
+  border-radius: 9999px;
+  outline: none;
+  transition: background-color 0.2s ease;
+}
+
+.uw-slider:focus-visible {
+  box-shadow: 0 0 0 2px var(--brand-accent);
+}
+
+/* WebKit 轨道与游标 */
+.uw-slider::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 8px;
+  background: transparent;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+.uw-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  margin-top: -6px;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.15s ease,
+              background-color 0.2s ease;
+}
+
+.uw-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.uw-slider::-webkit-slider-thumb:active {
+  transform: scale(1.22);
+}
+
+/* Firefox 轨道与游标 */
+.uw-slider::-moz-range-track {
+  width: 100%;
+  height: 8px;
+  background: var(--bg-subtle);
+  border-radius: 9999px;
+  cursor: pointer;
+  border: none;
+}
+
+.uw-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  border: none;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.15s ease,
+              background-color 0.2s ease;
+}
+
+.uw-slider::-moz-range-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.uw-slider::-moz-range-thumb:active {
+  transform: scale(1.22);
+}
+
+/* ==========================================================================
+   8. 表面容器与极简微磨砂卡片实用类
+   ========================================================================== */
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.surface-card:hover {
+  border-color: var(--border-strong);
+}
+
+.surface-elevated {
+  background-color: var(--bg-elevated);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong);
+}
+
+.surface-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+/* ==========================================================================
+   9. 克制滚动条美化（适应纸本与黑曜质感）
+   ========================================================================== */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
