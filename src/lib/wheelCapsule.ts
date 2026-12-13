@@ -427,149 +427,19 @@ export function computeTeamConstellation(
 /**
  * 6 名具有鲜明极限飞盘战术定位的预设样本队员胶囊码（Spec §4.5，供球队星盘一键体验）
  * 包含 2 名 Handler、3 名 Cutter 与 1 名 Hybrid
+ * 使用预编码字面量避免模块导入时立即执行 6 次同步编码计算，与 encodeWheelCapsule 产物逐字节一致
  */
 export const SAMPLE_TEAM_CAPSULES: readonly string[] = [
   // 1. 阿飞 (#25 Handler)
-  encodeWheelCapsule({
-    nickname: '阿飞',
-    jerseyNumber: '25',
-    role: 'Handler',
-    chapterNumber: 2,
-    dateStr: '2026-12-10',
-    scores: {
-      running_jumping: 5.5,
-      agility: 7.0,
-      endurance: 6.5,
-      spatial_awareness: 8.0,
-      timing: 8.0,
-      game_iq: 8.5,
-      throwing: 9.0,
-      catching: 7.5,
-      marking: 7.5,
-      defending: 6.0,
-      teamwork: 8.5,
-      mentality: 8.0,
-    },
-    activeMicroFocusIds: ['marking', 'defending'],
-  }),
-
+  'UW3.eyJ2IjozLCJuIjoi6Zi_6aOeIiwiZCI6IjIwMjYtMTItMTAiLCJzIjpbNS41LDcsNi41LDgsOCw4LjUsOSw3LjUsNy41LDYsOC41LDhdLCJqIjoiMjUiLCJyIjoiSGFuZGxlciIsImMiOjIsImYiOls4LDldfQ',
   // 2. 小风 (#11 Cutter)
-  encodeWheelCapsule({
-    nickname: '小风',
-    jerseyNumber: '11',
-    role: 'Cutter',
-    chapterNumber: 2,
-    dateStr: '2026-12-11',
-    scores: {
-      running_jumping: 9.0,
-      agility: 8.5,
-      endurance: 8.0,
-      spatial_awareness: 8.0,
-      timing: 8.0,
-      game_iq: 7.0,
-      throwing: 5.5,
-      catching: 8.5,
-      marking: 6.5,
-      defending: 8.0,
-      teamwork: 8.0,
-      mentality: 7.5,
-    },
-    activeMicroFocusIds: ['throwing', 'marking'],
-  }),
-
+  'UW3.eyJ2IjozLCJuIjoi5bCP6aOOIiwiZCI6IjIwMjYtMTItMTEiLCJzIjpbOSw4LjUsOCw4LDgsNyw1LjUsOC41LDYuNSw4LDgsNy41XSwiaiI6IjExIiwiciI6IkN1dHRlciIsImMiOjIsImYiOls2LDhdfQ',
   // 3. 老K (#7 Handler)
-  encodeWheelCapsule({
-    nickname: '老K',
-    jerseyNumber: '7',
-    role: 'Handler',
-    chapterNumber: 3,
-    dateStr: '2026-12-09',
-    scores: {
-      running_jumping: 5.0,
-      agility: 6.5,
-      endurance: 6.0,
-      spatial_awareness: 8.5,
-      timing: 8.5,
-      game_iq: 9.0,
-      throwing: 9.5,
-      catching: 7.0,
-      marking: 8.0,
-      defending: 5.5,
-      teamwork: 9.0,
-      mentality: 9.0,
-    },
-    activeMicroFocusIds: ['defending', 'endurance'],
-  }),
-
+  'UW3.eyJ2IjozLCJuIjoi6ICBSyIsImQiOiIyMDI2LTEyLTA5IiwicyI6WzUsNi41LDYsOC41LDguNSw5LDkuNSw3LDgsNS41LDksOV0sImoiOiI3IiwiciI6IkhhbmRsZXIiLCJjIjozLCJmIjpbOSwyXX0',
   // 4. 木木 (#88 Cutter)
-  encodeWheelCapsule({
-    nickname: '木木',
-    jerseyNumber: '88',
-    role: 'Cutter',
-    chapterNumber: 1,
-    dateStr: '2026-12-08',
-    scores: {
-      running_jumping: 8.5,
-      agility: 8.0,
-      endurance: 7.5,
-      spatial_awareness: 7.5,
-      timing: 7.5,
-      game_iq: 6.5,
-      throwing: 6.0,
-      catching: 8.0,
-      marking: 7.0,
-      defending: 8.5,
-      teamwork: 7.5,
-      mentality: 7.0,
-    },
-    activeMicroFocusIds: ['spatial_awareness', 'timing'],
-  }),
-
+  'UW3.eyJ2IjozLCJuIjoi5pyo5pyoIiwiZCI6IjIwMjYtMTItMDgiLCJzIjpbOC41LDgsNy41LDcuNSw3LjUsNi41LDYsOCw3LDguNSw3LjUsN10sImoiOiI4OCIsInIiOiJDdXR0ZXIiLCJjIjoxLCJmIjpbMyw0XX0',
   // 5. 晨晨 (#33 Cutter)
-  encodeWheelCapsule({
-    nickname: '晨晨',
-    jerseyNumber: '33',
-    role: 'Cutter',
-    chapterNumber: 2,
-    dateStr: '2026-12-10',
-    scores: {
-      running_jumping: 8.0,
-      agility: 7.5,
-      endurance: 8.5,
-      spatial_awareness: 8.5,
-      timing: 8.0,
-      game_iq: 7.5,
-      throwing: 6.5,
-      catching: 7.5,
-      marking: 6.5,
-      defending: 7.5,
-      teamwork: 8.5,
-      mentality: 8.0,
-    },
-    activeMicroFocusIds: ['catching', 'throwing'],
-  }),
-
+  'UW3.eyJ2IjozLCJuIjoi5pmo5pmoIiwiZCI6IjIwMjYtMTItMTAiLCJzIjpbOCw3LjUsOC41LDguNSw4LDcuNSw2LjUsNy41LDYuNSw3LjUsOC41LDhdLCJqIjoiMzMiLCJyIjoiQ3V0dGVyIiwiYyI6MiwiZiI6WzcsNl19',
   // 6. 远航 (#00 Hybrid)
-  encodeWheelCapsule({
-    nickname: '远航',
-    jerseyNumber: '00',
-    role: 'Hybrid',
-    chapterNumber: 2,
-    dateStr: '2026-12-12',
-    scores: {
-      running_jumping: 7.5,
-      agility: 7.5,
-      endurance: 7.5,
-      spatial_awareness: 8.0,
-      timing: 8.0,
-      game_iq: 8.0,
-      throwing: 8.0,
-      catching: 8.0,
-      marking: 7.5,
-      defending: 7.5,
-      teamwork: 8.5,
-      mentality: 8.0,
-    },
-    activeMicroFocusIds: ['game_iq', 'timing'],
-  }),
+  'UW3.eyJ2IjozLCJuIjoi6L-c6IiqIiwiZCI6IjIwMjYtMTItMTIiLCJzIjpbNy41LDcuNSw3LjUsOCw4LDgsOCw4LDcuNSw3LjUsOC41LDhdLCJqIjoiMDAiLCJyIjoiSHlicmlkIiwiYyI6MiwiZiI6WzUsNF19',
 ];

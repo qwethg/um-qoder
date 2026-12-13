@@ -491,6 +491,8 @@ export interface AppShellProps {
   activeRoute: AppRoute;
   /** 路由跳转回调 */
   onNavigate: (route: AppRoute) => void;
+  /** 可选路由分片预加载回调（导航项悬停或聚焦时按需触发） */
+  onPrefetchRoute?: (route: AppRoute) => void;
   /** 当前解析后的实际亮暗主题 */
   resolvedTheme: ResolvedThemeMode;
   /** 当前主题设置模式 */

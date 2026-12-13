@@ -62,6 +62,86 @@ export interface KvEntry<T = unknown> {
 }
 
 /**
+ * 批量解码 KV 表后的强类型配置集合
+ */
+interface DecodedKvSnapshot {
+  playerProfile: PlayerProfile;
+  preferences: AppPreferences;
+  aiSettings: AiUserSettings;
+  activeMicroFocusIds: string[];
+  chapters: HorizonChapter[];
+  activeMicroPacts: MicroPact[];
+  fieldPulses: FieldPulseNote[];
+  teamCapsuleCodes: string[];
+}
+
+/**
+ * 首屏单事务启动快照数据结构
+ */
+export interface BootstrapSnapshot extends DecodedKvSnapshot {
+  assessments: AssessmentRecord[];
+  goalSettings: GoalSettingRecord[];
+  customThemes: RadarThemeConfig[];
+}
+
+/**
+ * 将一次性读取的 KV 数组解码为与各单独 Getter 语义完全一致的强类型集合
+ */
+function decodeKvEntries(entries: readonly KvEntry[]): DecodedKvSnapshot {
+  const kvMap = new Map<string, unknown>();
+  for (const entry of entries) {
+    if (entry && entry.value !== undefined) {
+      kvMap.set(entry.key, entry.value);
+    }
+  }
+
+  const rawProfile = kvMap.get(KV_KEYS.PLAYER_PROFILE) as
+    | PlayerProfile
+    | undefined;
+  const rawPrefs = kvMap.get(KV_KEYS.PREFERENCES) as
+    | Partial<AppPreferences>
+    | undefined;
+  const rawAiSettings = kvMap.get(KV_KEYS.AI_USER_SETTINGS) as
+    | AiUserSettings
+    | undefined;
+  const rawMicroFocus = kvMap.get(KV_KEYS.ACTIVE_MICRO_FOCUS);
+  const rawChapters = kvMap.get(KV_KEYS.CHAPTERS) as
+    | HorizonChapter[]
+    | undefined;
+  const rawMicroPacts = kvMap.get(KV_KEYS.ACTIVE_MICRO_PACTS);
+  const rawFieldPulses = kvMap.get(KV_KEYS.FIELD_PULSES);
+  const rawTeamCapsules = kvMap.get(KV_KEYS.TEAM_CAPSULES);
+
+  return {
+    playerProfile: rawProfile
+      ? { ...DEFAULT_PLAYER_PROFILE, ...rawProfile }
+      : DEFAULT_PLAYER_PROFILE,
+    preferences: rawPrefs
+      ? { ...DEFAULT_PREFERENCES, ...rawPrefs }
+      : DEFAULT_PREFERENCES,
+    aiSettings: rawAiSettings
+      ? { ...DEFAULT_AI_USER_SETTINGS, ...rawAiSettings }
+      : DEFAULT_AI_USER_SETTINGS,
+    activeMicroFocusIds: Array.isArray(rawMicroFocus)
+      ? (rawMicroFocus as string[])
+      : [],
+    chapters:
+      Array.isArray(rawChapters) && rawChapters.length > 0
+        ? rawChapters
+        : [DEFAULT_INITIAL_CHAPTER],
+    activeMicroPacts: Array.isArray(rawMicroPacts)
+      ? (rawMicroPacts as MicroPact[])
+      : [],
+    fieldPulses: Array.isArray(rawFieldPulses)
+      ? (rawFieldPulses as FieldPulseNote[])
+      : [],
+    teamCapsuleCodes: Array.isArray(rawTeamCapsules)
+      ? (rawTeamCapsules as string[])
+      : [],
+  };
+}
+
+/**
  * Ultimate Wheel 核心本地数据库（基于 Dexie IndexedDB，纯本地离线运行）
  */
 export class UltimateWheelDatabase extends Dexie {
@@ -267,7 +347,35 @@ export class UltimateWheelDatabase extends Dexie {
     await this.setKv(KV_KEYS.TEAM_CAPSULES, codes);
   }
 
-  // ==================== 原子级导入导出与清理 ====================
+  // ==================== 原子级启动快照、导入导出与清理 ====================
+
+  /**
+   * 使用单次只读多表事务原子拉取首屏所需的全部数据，将 11 次并发事务收敛为 1 次
+   */
+  async loadBootstrapSnapshot(): Promise<BootstrapSnapshot> {
+    return this.transaction(
+      'r',
+      [this.assessments, this.goalSettings, this.customThemes, this.kv],
+      async () => {
+        const [assessments, goalSettings, customThemes, kvEntries] =
+          await Promise.all([
+            this.assessments.orderBy('createdAt').reverse().toArray(),
+            this.goalSettings.toArray(),
+            this.customThemes.toArray(),
+            this.kv.toArray(),
+          ]);
+
+        const kvData = decodeKvEntries(kvEntries);
+
+        return {
+          assessments,
+          goalSettings,
+          customThemes,
+          ...kvData,
+        };
+      },
+    );
+  }
 
   /**
    * 事务性导入备份载荷
@@ -330,36 +438,47 @@ export class UltimateWheelDatabase extends Dexie {
   }
 
   /**
-   * 提取当前数据库全部本地数据并组装为标准的 version: 2 备份载荷
+   * 使用单次只读多表事务提取当前数据库全部本地数据并组装为标准的 version: 2 备份载荷
    */
   async buildExportPayload(): Promise<BackupPayloadV2> {
-    const assessments = await this.getAllAssessments();
-    const goalSettings = await this.getAllGoalSettings();
-    const customThemes = await this.getAllCustomThemes();
-    const aiReports = await this.aiReports.toArray();
-    const playerProfile = await this.getPlayerProfile();
-    const activeMicroFocusIds = await this.getActiveMicroFocusIds();
-    const preferences = await this.getPreferences();
-    const chapters = await this.getChapters();
-    const activeMicroPacts = await this.getActiveMicroPacts();
-    const fieldPulses = await this.getFieldPulses();
-    const teamCapsules = await this.getTeamCapsules();
+    return this.transaction(
+      'r',
+      [
+        this.assessments,
+        this.goalSettings,
+        this.customThemes,
+        this.aiReports,
+        this.kv,
+      ],
+      async () => {
+        const [assessments, goalSettings, customThemes, aiReports, kvEntries] =
+          await Promise.all([
+            this.assessments.orderBy('createdAt').reverse().toArray(),
+            this.goalSettings.toArray(),
+            this.customThemes.toArray(),
+            this.aiReports.toArray(),
+            this.kv.toArray(),
+          ]);
 
-    return {
-      version: 2,
-      exportDate: new Date().toISOString(),
-      assessments,
-      goalSettings,
-      customThemes,
-      aiReports,
-      playerProfile,
-      activeMicroFocusIds,
-      preferences,
-      chapters,
-      activeMicroPacts,
-      fieldPulses,
-      teamCapsules,
-    };
+        const kvData = decodeKvEntries(kvEntries);
+
+        return {
+          version: 2,
+          exportDate: new Date().toISOString(),
+          assessments,
+          goalSettings,
+          customThemes,
+          aiReports,
+          playerProfile: kvData.playerProfile,
+          activeMicroFocusIds: kvData.activeMicroFocusIds,
+          preferences: kvData.preferences,
+          chapters: kvData.chapters,
+          activeMicroPacts: kvData.activeMicroPacts,
+          fieldPulses: kvData.fieldPulses,
+          teamCapsules: kvData.teamCapsuleCodes,
+        };
+      },
+    );
   }
 
   /**

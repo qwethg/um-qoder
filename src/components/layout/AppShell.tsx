@@ -138,6 +138,7 @@ const MOBILE_CAPSULE_ITEMS: readonly {
 export const AppShell: FC<AppShellProps> = ({
   activeRoute,
   onNavigate,
+  onPrefetchRoute,
   resolvedTheme,
   onToggleTheme,
   language,
@@ -192,6 +193,8 @@ export const AppShell: FC<AppShellProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('dashboard')}
+            onMouseEnter={() => onPrefetchRoute?.('dashboard')}
+            onFocus={() => onPrefetchRoute?.('dashboard')}
             className="flex items-center gap-3.5 mb-7 text-left group transition-transform active:scale-[0.98] outline-none"
           >
             <div className="transition-transform duration-300 group-hover:rotate-12 group-hover:scale-105">
@@ -223,6 +226,8 @@ export const AppShell: FC<AppShellProps> = ({
                   key={item.route}
                   type="button"
                   onClick={() => onNavigate(item.route)}
+                  onMouseEnter={() => onPrefetchRoute?.(item.route)}
+                  onFocus={() => onPrefetchRoute?.(item.route)}
                   className={`group relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left transition-all duration-200 outline-none ${
                     active
                       ? 'text-[var(--brand-accent)] font-medium'
@@ -264,6 +269,8 @@ export const AppShell: FC<AppShellProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('guide')}
+            onMouseEnter={() => onPrefetchRoute?.('guide')}
+            onFocus={() => onPrefetchRoute?.('guide')}
             className={`group relative flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left transition-all duration-200 outline-none ${
               activeRoute === 'guide'
                 ? 'text-[var(--brand-accent)] font-medium'
@@ -303,6 +310,8 @@ export const AppShell: FC<AppShellProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('share')}
+              onMouseEnter={() => onPrefetchRoute?.('share')}
+              onFocus={() => onPrefetchRoute?.('share')}
               title={isZh ? '点击前往球员卡工坊' : 'Open Player Card Workshop'}
               className="group flex items-center justify-between p-2 rounded-xl bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] border border-[var(--border-subtle)] transition-all outline-none text-left"
             >
@@ -385,6 +394,8 @@ export const AppShell: FC<AppShellProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('dashboard')}
+          onMouseEnter={() => onPrefetchRoute?.('dashboard')}
+          onFocus={() => onPrefetchRoute?.('dashboard')}
           className="flex items-center gap-2.5 outline-none active:scale-95 transition-transform"
         >
           <DodecagonLogo className="w-7 h-7" />
@@ -404,6 +415,8 @@ export const AppShell: FC<AppShellProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('share')}
+            onMouseEnter={() => onPrefetchRoute?.('share')}
+            onFocus={() => onPrefetchRoute?.('share')}
             title={isZh ? '球员卡工坊' : 'Player Card Workshop'}
             className={`p-2 rounded-lg border transition-all outline-none ${
               activeRoute === 'share'
@@ -466,6 +479,8 @@ export const AppShell: FC<AppShellProps> = ({
               key={item.route}
               type="button"
               onClick={() => onNavigate(item.route)}
+              onMouseEnter={() => onPrefetchRoute?.(item.route)}
+              onFocus={() => onPrefetchRoute?.(item.route)}
               className={`relative flex-1 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl text-xs transition-colors outline-none ${
                 active ? 'text-white font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}

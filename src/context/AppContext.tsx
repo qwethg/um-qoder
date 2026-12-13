@@ -53,6 +53,7 @@ import {
   exportToBackupV2Json,
   parseBackupJson,
 } from '../lib/backupMigration';
+import { readBootShell, writeBootShell } from '../lib/bootShell';
 
 /**
  * 分享工坊打开时的预选参数（支持从主页、评估完成仪式或历史对比一键带参直达）
@@ -336,7 +337,10 @@ const AppContext = createContext<AppContextValue | null>(null);
  * 全局响应式应用状态提供者：连接 Dexie 本地数据库、主题同步与 Hash 路由
  */
 export function AppProvider({ children }: { children: ReactNode }): ReactElement {
-  const [isReady, setIsReady] = useState<boolean>(false);
+  // 老用户具备有效启动壳层快照时直接零阻塞进入壳层，后台单事务静默水合 IndexedDB
+  const [isReady, setIsReady] = useState<boolean>(
+    () => readBootShell()?.hasCompletedOnboarding === true,
+  );
   const [activeRoute, setActiveRoute] = useState<AppRoute>(
     () => parseRouteFromHash().route,
   );
@@ -361,8 +365,13 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
   );
   const [fieldPulses, setFieldPulses] = useState<FieldPulseNote[]>([]);
   const [teamCapsuleCodes, setTeamCapsuleCodes] = useState<string[]>([]);
-  const [preferences, setPreferences] =
-    useState<AppPreferences>(DEFAULT_PREFERENCES);
+  // 首帧直接合并启动壳层快照，确保主题、语言与雷达风格第 0 帧即准确无闪烁
+  const [preferences, setPreferences] = useState<AppPreferences>(() => {
+    const bootShell = readBootShell();
+    return bootShell
+      ? { ...DEFAULT_PREFERENCES, ...bootShell }
+      : DEFAULT_PREFERENCES;
+  });
   const [customThemes, setCustomThemes] = useState<RadarThemeConfig[]>([]);
   const [aiSettings, setAiSettings] = useState<AiUserSettings>(
     DEFAULT_AI_USER_SETTINGS,
@@ -453,113 +462,67 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     };
   }, []);
 
-  // 从 IndexedDB 全量读取本地数据并填充状态
+  // 从 IndexedDB 单次只读多表事务全量读取本地数据并填充状态
   const reloadAllData = useCallback(async (): Promise<void> => {
-    const [
-      loadedAssessments,
-      loadedGoals,
-      loadedProfile,
-      loadedMicroFocus,
-      loadedPrefs,
-      loadedCustomThemes,
-      loadedAiSettings,
-      loadedChapters,
-      loadedMicroPacts,
-      loadedFieldPulses,
-      loadedTeamCapsules,
-    ] = await Promise.all([
-      db.getAllAssessments(),
-      db.getAllGoalSettings(),
-      db.getPlayerProfile(),
-      db.getActiveMicroFocusIds(),
-      db.getPreferences(),
-      db.getAllCustomThemes(),
-      db.getAiUserSettings(),
-      db.getChapters(),
-      db.getActiveMicroPacts(),
-      db.getFieldPulses(),
-      db.getTeamCapsules(),
-    ]);
+    const snapshot = await db.loadBootstrapSnapshot();
 
-    const sorted = sortAssessmentsDesc(loadedAssessments);
+    const sorted = sortAssessmentsDesc(snapshot.assessments);
     const reconciled = reconcileMicroFocusAndPacts(
-      loadedMicroFocus,
-      loadedMicroPacts,
-      loadedPrefs.language,
+      snapshot.activeMicroFocusIds,
+      snapshot.activeMicroPacts,
+      snapshot.preferences.language,
     );
 
     setAssessments(sorted);
-    setGoalSettings(loadedGoals);
-    setPlayerProfile(loadedProfile);
+    setGoalSettings(snapshot.goalSettings);
+    setPlayerProfile(snapshot.playerProfile);
     setActiveMicroFocusIdsState(reconciled.focusIds);
     setActiveMicroPactsState(reconciled.pacts);
-    setChapters(normalizeChapters(loadedChapters));
-    setFieldPulses(sortFieldPulsesDesc(loadedFieldPulses));
-    setTeamCapsuleCodes(loadedTeamCapsules);
-    setPreferences(loadedPrefs);
-    setCustomThemes(loadedCustomThemes);
-    setAiSettings(loadedAiSettings);
+    setChapters(normalizeChapters(snapshot.chapters));
+    setFieldPulses(sortFieldPulsesDesc(snapshot.fieldPulses));
+    setTeamCapsuleCodes(snapshot.teamCapsuleCodes);
+    setPreferences(snapshot.preferences);
+    setCustomThemes(snapshot.customThemes);
+    setAiSettings(snapshot.aiSettings);
+    writeBootShell(snapshot.preferences);
   }, []);
 
-  // 首次挂载初始化数据库，并在无历史记录且未完成导览时自动引导至 /welcome
+  // 首次挂载单事务水合数据库，并在无历史记录且未完成导览时自动引导至 /welcome
   useEffect(() => {
     let cancelled = false;
     const bootstrap = async (): Promise<void> => {
       try {
-        const [
-          loadedAssessments,
-          loadedGoals,
-          loadedProfile,
-          loadedMicroFocus,
-          loadedPrefs,
-          loadedCustomThemes,
-          loadedAiSettings,
-          loadedChapters,
-          loadedMicroPacts,
-          loadedFieldPulses,
-          loadedTeamCapsules,
-        ] = await Promise.all([
-          db.getAllAssessments(),
-          db.getAllGoalSettings(),
-          db.getPlayerProfile(),
-          db.getActiveMicroFocusIds(),
-          db.getPreferences(),
-          db.getAllCustomThemes(),
-          db.getAiUserSettings(),
-          db.getChapters(),
-          db.getActiveMicroPacts(),
-          db.getFieldPulses(),
-          db.getTeamCapsules(),
-        ]);
+        const snapshot = await db.loadBootstrapSnapshot();
 
         if (cancelled) {
           return;
         }
 
-        const sorted = sortAssessmentsDesc(loadedAssessments);
+        const sorted = sortAssessmentsDesc(snapshot.assessments);
         const reconciled = reconcileMicroFocusAndPacts(
-          loadedMicroFocus,
-          loadedMicroPacts,
-          loadedPrefs.language,
+          snapshot.activeMicroFocusIds,
+          snapshot.activeMicroPacts,
+          snapshot.preferences.language,
         );
 
         setAssessments(sorted);
-        setGoalSettings(loadedGoals);
-        setPlayerProfile(loadedProfile);
+        setGoalSettings(snapshot.goalSettings);
+        setPlayerProfile(snapshot.playerProfile);
         setActiveMicroFocusIdsState(reconciled.focusIds);
         setActiveMicroPactsState(reconciled.pacts);
-        setChapters(normalizeChapters(loadedChapters));
-        setFieldPulses(sortFieldPulsesDesc(loadedFieldPulses));
-        setTeamCapsuleCodes(loadedTeamCapsules);
-        setPreferences(loadedPrefs);
-        setCustomThemes(loadedCustomThemes);
-        setAiSettings(loadedAiSettings);
+        setChapters(normalizeChapters(snapshot.chapters));
+        setFieldPulses(sortFieldPulsesDesc(snapshot.fieldPulses));
+        setTeamCapsuleCodes(snapshot.teamCapsuleCodes);
+        setPreferences(snapshot.preferences);
+        setCustomThemes(snapshot.customThemes);
+        setAiSettings(snapshot.aiSettings);
+        writeBootShell(snapshot.preferences);
 
         const { isExplicitNonDashboard } = parseRouteFromHash();
         if (
           !isExplicitNonDashboard &&
           sorted.length === 0 &&
-          !loadedPrefs.hasCompletedOnboarding
+          !snapshot.preferences.hasCompletedOnboarding
         ) {
           setActiveRoute('welcome');
           if (typeof window !== 'undefined') {
@@ -996,7 +959,11 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
   const updatePreferences = useCallback(
     async (patch: Partial<AppPreferences>): Promise<void> => {
       await db.savePreferences(patch);
-      setPreferences((prev) => ({ ...prev, ...patch }));
+      setPreferences((prev) => {
+        const next = { ...prev, ...patch };
+        writeBootShell(next);
+        return next;
+      });
     },
     [],
   );

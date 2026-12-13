@@ -11,13 +11,58 @@
       content="Ultimate Wheel · 飞盘之轮 —— 与理想中的自己对话，极限飞盘个人能力自我评估与成长追踪"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- 异步非阻塞加载扩展生僻字库 WOFF2 分片规则，首屏核心字集已内联于主样式表 -->
     <link
-      rel="preload"
-      href="/fonts/LXGWWenKaiGBLite-Regular.ttf"
-      as="font"
-      type="font/ttf"
-      crossorigin="anonymous"
+      rel="stylesheet"
+      href="/fonts/lxgw/lxgw-ext.css"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link rel="stylesheet" href="/fonts/lxgw/lxgw-ext.css" />
+    </noscript>
+    <script>
+      /* 首屏零闪烁同步脚本：在首次绘制前从本地启动快照解析亮暗主题与界面语言 */
+      (function () {
+        try {
+          var themeMode = 'system';
+          var language = 'zh';
+          try {
+            var raw = window.localStorage.getItem('uw_boot_shell');
+            if (raw) {
+              var parsed = JSON.parse(raw);
+              if (
+                parsed &&
+                (parsed.themeMode === 'light' ||
+                  parsed.themeMode === 'dark' ||
+                  parsed.themeMode === 'system')
+              ) {
+                themeMode = parsed.themeMode;
+              }
+              if (parsed && (parsed.language === 'zh' || parsed.language === 'en')) {
+                language = parsed.language;
+              }
+            }
+          } catch (_storageErr) {
+            /* 隐私模式或存储受限时回退至系统主题偏好 */
+          }
+          var prefersDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved =
+            themeMode === 'dark' || (themeMode === 'system' && prefersDark) ? 'dark' : 'light';
+          var root = document.documentElement;
+          root.setAttribute('data-theme', resolved);
+          root.setAttribute('lang', language === 'en' ? 'en' : 'zh-CN');
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', resolved === 'dark' ? '#0B0E14' : '#F8F6F1');
+          }
+        } catch (_err) {
+          /* 极端受限环境下保持静态默认属性 */
+        }
+      })();
+    </script>
     <title>Ultimate Wheel · 飞盘之轮</title>
   </head>
   <body>

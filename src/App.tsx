@@ -1,16 +1,82 @@
-import type { FC, ReactElement } from 'react';
+import { Suspense, lazy, useEffect, type FC, type ReactElement } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/layout/AppShell';
-import { DashboardPage } from './pages/DashboardPage';
-import { AssessStudioPage } from './pages/AssessStudioPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { ShareStudioPage } from './pages/ShareStudioPage';
-import { TeamStudioPage } from './pages/TeamStudioPage';
-import { WelcomeGuidePage } from './pages/WelcomeGuidePage';
-import { GoalsAndSettingsPage } from './pages/GoalsAndSettingsPage';
+import type { AppRoute } from './types/domain';
 
 /**
- * 数据就绪前的极简十二边形呼吸动效徽标
+ * 各子页面按需动态加载工厂（配合 Vite 路由级代码分片降低首包体积）
+ */
+const loadDashboardPage = () => import('./pages/DashboardPage');
+const loadAssessStudioPage = () => import('./pages/AssessStudioPage');
+const loadHistoryPage = () => import('./pages/HistoryPage');
+const loadShareStudioPage = () => import('./pages/ShareStudioPage');
+const loadTeamStudioPage = () => import('./pages/TeamStudioPage');
+const loadWelcomeGuidePage = () => import('./pages/WelcomeGuidePage');
+const loadGoalsAndSettingsPage = () => import('./pages/GoalsAndSettingsPage');
+
+/** 7 个懒加载页面组件定义 */
+const DashboardPage = lazy(() =>
+  loadDashboardPage().then((m) => ({ default: m.DashboardPage })),
+);
+const AssessStudioPage = lazy(() =>
+  loadAssessStudioPage().then((m) => ({ default: m.AssessStudioPage })),
+);
+const HistoryPage = lazy(() =>
+  loadHistoryPage().then((m) => ({ default: m.HistoryPage })),
+);
+const ShareStudioPage = lazy(() =>
+  loadShareStudioPage().then((m) => ({ default: m.ShareStudioPage })),
+);
+const TeamStudioPage = lazy(() =>
+  loadTeamStudioPage().then((m) => ({ default: m.TeamStudioPage })),
+);
+const WelcomeGuidePage = lazy(() =>
+  loadWelcomeGuidePage().then((m) => ({ default: m.WelcomeGuidePage })),
+);
+const GoalsAndSettingsPage = lazy(() =>
+  loadGoalsAndSettingsPage().then((m) => ({ default: m.GoalsAndSettingsPage })),
+);
+
+/** 路由至动态模块加载器的映射表 */
+const ROUTE_LOADERS: Record<AppRoute, () => Promise<unknown>> = {
+  dashboard: loadDashboardPage,
+  assess: loadAssessStudioPage,
+  history: loadHistoryPage,
+  share: loadShareStudioPage,
+  team: loadTeamStudioPage,
+  welcome: loadWelcomeGuidePage,
+  guide: loadWelcomeGuidePage,
+  goals: loadGoalsAndSettingsPage,
+  settings: loadGoalsAndSettingsPage,
+};
+
+/** 已触发预加载的路由与底层加载器记忆集合，确保每个分片至多预取一次 */
+const prefetchedRoutes = new Set<AppRoute>();
+const prefetchedLoaders = new WeakSet<() => Promise<unknown>>();
+
+/**
+ * 悬停/聚焦/空闲态按需预加载目标路由代码分片（按路由与分片双层去重，至多触发一次）
+ */
+export function prefetchRoute(route: AppRoute): void {
+  if (prefetchedRoutes.has(route)) {
+    return;
+  }
+  prefetchedRoutes.add(route);
+
+  const loader = ROUTE_LOADERS[route];
+  if (!loader || prefetchedLoaders.has(loader)) {
+    return;
+  }
+  prefetchedLoaders.add(loader);
+  void loader().catch(() => {
+    // 弱网或离线切换时静默失败并允许后续重试
+    prefetchedRoutes.delete(route);
+    prefetchedLoaders.delete(loader);
+  });
+}
+
+/**
+ * 数据就绪前的极简十二边形呼吸动效徽标（仅用于尚无启动快照的全新访客首屏探测）
  */
 const LoadingDodecagon: FC = () => {
   return (
@@ -45,6 +111,45 @@ const LoadingDodecagon: FC = () => {
 };
 
 /**
+ * 路由分片加载期间的沉静轻量骨架屏（贴合 --bg-canvas 避免布局抖动）
+ */
+const PageSkeleton: FC = () => {
+  return (
+    <div
+      className="min-h-[60vh] w-full bg-[var(--bg-canvas)] flex flex-col gap-6 animate-pulse select-none"
+      aria-busy="true"
+      aria-label="正在加载视图"
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div className="space-y-2.5">
+          <div className="h-7 w-44 rounded-lg bg-[var(--bg-subtle)]" />
+          <div className="h-4 w-64 rounded-md bg-[var(--bg-subtle)]/75" />
+        </div>
+        <div className="h-9 w-28 rounded-xl bg-[var(--bg-subtle)]" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 h-[360px] rounded-2xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)]" />
+        <div className="lg:col-span-5 flex flex-col gap-4">
+          <div className="h-36 rounded-2xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)]" />
+          <div className="h-52 rounded-2xl bg-[var(--bg-subtle)]/60 border border-[var(--border-subtle)]" />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 全屏导览分片加载期间的沉静占位
+ */
+const WelcomeSkeleton: FC = () => {
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6 select-none">
+      <LoadingDodecagon />
+    </div>
+  );
+};
+
+/**
  * 核心路由与顶层页面装配组件
  */
 const AppRouter: FC = () => {
@@ -59,7 +164,49 @@ const AppRouter: FC = () => {
     playerProfile,
   } = useApp();
 
-  // 本地 Dexie 数据仓库初始化中：渲染静谧极简呼吸等待画面
+  // 首屏就绪后利用浏览器空闲时间温和预取高频相邻路由，零首屏带宽占用
+  useEffect(() => {
+    if (!isReady || typeof window === 'undefined') {
+      return undefined;
+    }
+
+    const targets: AppRoute[] =
+      activeRoute === 'welcome'
+        ? ['dashboard', 'assess']
+        : ['assess', 'history'];
+
+    const triggerPrefetch = (): void => {
+      for (const target of targets) {
+        if (target !== activeRoute) {
+          prefetchRoute(target);
+        }
+      }
+    };
+
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (
+        callback: () => void,
+        options?: { timeout: number },
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      const idleId = idleWindow.requestIdleCallback(triggerPrefetch, {
+        timeout: 2500,
+      });
+      return () => {
+        idleWindow.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timerId = window.setTimeout(triggerPrefetch, 1500);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [activeRoute, isReady]);
+
+  // 仅当全新访客尚无启动壳层快照时，在首次单事务探测期间渲染静谧等待画面
   if (!isReady) {
     return (
       <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col items-center justify-center p-6 select-none">
@@ -73,7 +220,11 @@ const AppRouter: FC = () => {
 
   // 首次理念导览视图：全屏沉浸沉静阅读，不受工作台侧栏干扰
   if (activeRoute === 'welcome') {
-    return <WelcomeGuidePage mode="welcome" />;
+    return (
+      <Suspense fallback={<WelcomeSkeleton />}>
+        <WelcomeGuidePage mode="welcome" />
+      </Suspense>
+    );
   }
 
   // 匹配各子路由内容并挂载于标准 AppShell 壳层中
@@ -104,6 +255,7 @@ const AppRouter: FC = () => {
     <AppShell
       activeRoute={activeRoute}
       onNavigate={navigate}
+      onPrefetchRoute={prefetchRoute}
       resolvedTheme={resolvedTheme}
       themeMode={preferences.themeMode}
       onToggleTheme={() => {
@@ -115,7 +267,7 @@ const AppRouter: FC = () => {
       }}
       playerProfile={playerProfile}
     >
-      {renderCurrentPage()}
+      <Suspense fallback={<PageSkeleton />}>{renderCurrentPage()}</Suspense>
     </AppShell>
   );
 };

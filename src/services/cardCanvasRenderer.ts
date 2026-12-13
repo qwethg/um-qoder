@@ -85,16 +85,27 @@ export function computeCardAssessmentMetrics(
   return calculateAssessmentMetrics(scores, role);
 }
 
-/** 等待浏览器自定义字体就绪（附带超时兜底防止无头测试环境挂起） */
-async function waitForFontsReady(): Promise<void> {
+/**
+ * 等待浏览器自定义字体就绪（按需触发目标文本对应 WOFF2 unicode-range 分片加载，附带 600ms 超时兜底防止无头测试环境挂起）
+ */
+async function waitForFontsReady(editorialSampleText?: string): Promise<void> {
   if (typeof document === 'undefined' || !('fonts' in document)) {
     return;
   }
   try {
+    const tasks: Promise<unknown>[] = [document.fonts.ready];
+    const cleanSample = editorialSampleText?.trim();
+    if (typeof document.fonts.load === 'function') {
+      tasks.push(
+        cleanSample
+          ? document.fonts.load('400 26px LXGWWenKaiGBLite', cleanSample)
+          : document.fonts.load('400 26px LXGWWenKaiGBLite'),
+      );
+    }
     await Promise.race([
-      document.fonts.ready,
+      Promise.allSettled(tasks),
       new Promise<void>((resolve) => {
-        setTimeout(resolve, 450);
+        setTimeout(resolve, 600);
       }),
     ]);
   } catch {
@@ -1770,7 +1781,12 @@ export async function renderShareCardToCanvas(
     throw new Error('当前浏览器环境不支持 HTML5 Canvas 2D 渲染上下文');
   }
 
-  await waitForFontsReady();
+  const language: LanguageCode = options.language ?? 'zh';
+  const verdictSample = resolveVerdictQuote(options, language);
+  const chapterSample = options.chapterBadgeText?.trim() ?? '';
+  const editorialSampleText = `“${verdictSample}”${chapterSample}`;
+
+  await waitForFontsReady(editorialSampleText);
   const avatarImg = await loadOptionalImage(options.playerProfile.avatarDataUrl);
 
   const abilities =
