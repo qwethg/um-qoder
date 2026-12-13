@@ -94,6 +94,7 @@ export function ShareStudioPage() {
     preferences,
     allRadarThemes,
     currentRadarTheme,
+    selectRadarTheme,
     customThemes,
     openAssessStudio,
     currentChapter,
@@ -699,12 +700,42 @@ export function ShareStudioPage() {
               </div>
             </div>
 
-            {/* 雷达色板临时预览选择器 */}
+            {/* 雷达色板临时预览选择器（支持一键同步为全站默认配色） */}
             <div>
-              <span className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                {lang === 'zh' ? '海报雷达配色预览' : 'Radar Palette Preview'}
-              </span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  {lang === 'zh' ? '海报雷达配色预览' : 'Radar Palette Preview'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-[var(--text-muted)] font-editorial">
+                    {lang === 'zh'
+                      ? (previewTheme.descZh ?? '自定义专属四维色板')
+                      : (previewTheme.descEn ?? 'Custom 4-pillar palette')}
+                  </span>
+                  {previewTheme.id !== currentRadarTheme.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void selectRadarTheme(previewTheme.id);
+                        showToast(
+                          lang === 'zh'
+                            ? `已将「${previewTheme.name}」设为全站默认雷达配色`
+                            : `Applied "${previewTheme.nameEn ?? previewTheme.name}" as global palette`,
+                        );
+                      }}
+                      className="rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors hover:opacity-85"
+                      style={{
+                        borderColor: 'var(--brand-accent)',
+                        color: 'var(--brand-accent)',
+                        backgroundColor: 'var(--bg-subtle)',
+                      }}
+                    >
+                      {lang === 'zh' ? '设为全局默认' : 'Apply Globally'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2">
                 {allRadarThemes.map((th) => {
                   const active = th.id === previewTheme.id;
                   return (
@@ -712,22 +743,30 @@ export function ShareStudioPage() {
                       key={th.id}
                       type="button"
                       onClick={() => setPreviewThemeId(th.id)}
-                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors"
+                      title={
+                        lang === 'zh'
+                          ? (th.descZh ?? th.name)
+                          : (th.descEn ?? th.nameEn ?? th.name)
+                      }
+                      className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all"
                       style={{
                         borderColor: active
                           ? 'var(--brand-accent)'
                           : 'var(--border-subtle)',
                         backgroundColor: active
                           ? 'var(--bg-subtle)'
-                          : 'transparent',
+                          : 'var(--bg-canvas)',
+                        boxShadow: active
+                          ? '0 0 0 1px var(--brand-accent)'
+                          : 'none',
                         color: 'var(--text-primary)',
-                        fontWeight: active ? 600 : 400,
+                        fontWeight: active ? 600 : 500,
                       }}
                     >
-                      <span>
+                      <span className="truncate">
                         {lang === 'zh' ? th.name : (th.nameEn ?? th.name)}
                       </span>
-                      <span className="flex items-center gap-0.5">
+                      <span className="flex shrink-0 items-center gap-1">
                         {[
                           th.athleticismColor,
                           th.awarenessColor,
@@ -736,8 +775,11 @@ export function ShareStudioPage() {
                         ].map((hex, i) => (
                           <span
                             key={i}
-                            className="inline-block h-2 w-2 rounded-full"
-                            style={{ backgroundColor: hex }}
+                            className="inline-block h-2.5 w-2.5 rounded-full"
+                            style={{
+                              backgroundColor: hex,
+                              boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                            }}
                           />
                         ))}
                       </span>

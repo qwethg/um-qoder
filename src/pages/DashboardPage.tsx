@@ -489,7 +489,10 @@ export function DashboardPage() {
                     <span
                       key={i}
                       className="inline-block h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: hex }}
+                      style={{
+                        backgroundColor: hex,
+                        boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                      }}
                     />
                   ))}
                 </span>
@@ -529,7 +532,10 @@ export function DashboardPage() {
                             <span
                               key={idx}
                               className="inline-block h-2.5 w-2.5 rounded-full"
-                              style={{ backgroundColor: hex }}
+                              style={{
+                                backgroundColor: hex,
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
                             />
                           ))}
                         </span>

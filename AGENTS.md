@@ -104,3 +104,23 @@ This is a self-assessment tool for Ultimate Frisbee players. The core philosophy
 - Avoid competitive or comparative framing
 - Share functionality should emphasize personal growth journey, not achievement display
 - All UI text should reinforce "dialogue with ideal self, not racing against others"
+
+<!-- agent-hygiene:begin -->
+## 临时文件与工作区卫生（所有 agent 必须遵守）
+
+1. **临时文件只写两处**：`%TEMP%\agent-<你的名字>\`（Windows）或项目内 `.agent-tmp/`。
+   禁止写到项目根、`src/`、`tests/`、`.github/` 或任何源码目录。
+2. **一次性脚本必须放 `.agent-tmp/`**：`scratch_*.py`、`debug_*.py`、`repro_*.py`、`check_*.py`
+   一律不得出现在项目根或源码目录。
+3. **任务结束前清理自己产生的一切临时文件**。确需保留的中间产物移到 `output/` 或 `tmp/`，
+   并在回复中说明完整路径。
+4. **不要新建这些文件**：`Untitled*`、`test1.py`、`new_file.py`、`copy of *`、`tmp.py`。
+   要写脚本就写清楚用途和位置。
+5. **不要重装依赖**：项目已有 `node_modules/`、`.venv/`、`venv/` 时直接用，不要新建第二个。
+6. **收尾自检**：结束前运行 `git status --short`。凡是本次产生的未跟踪文件，要么删除，
+   要么放进 `.agent-tmp/`（已 gitignore），不得留给用户。
+7. **报告改动**：回复末尾列出本次新建/修改的全部文件路径。
+
+本项目的 `.gitignore` 已包含：`.agent-tmp/`、`*.bak`、`*.orig`、`scratch_*`、`debug_*`、`tmp_*`。
+<!-- agent-hygiene:end -->
+

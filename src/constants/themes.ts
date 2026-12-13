@@ -1,170 +1,251 @@
-import type { AbilityCategory, RadarThemeConfig } from '../types/domain';
+import type {
+  AbilityCategory,
+  RadarThemeConfig,
+  RadarThemeSeries,
+} from '../types/domain';
+
+/** 四大高定美学系列元数据描述 */
+export interface RadarThemeSeriesMeta {
+  /** 系列中文名称 */
+  nameZh: string;
+  /** 系列英文名称 */
+  nameEn: string;
+}
+
+/** 雷达图四大美学系列渲染顺序 */
+export const RADAR_THEME_SERIES_ORDER: readonly RadarThemeSeries[] = [
+  'oriental',
+  'nature',
+  'editorial',
+  'arena',
+] as const;
+
+/** 雷达图四大美学系列中英文名称映射 */
+export const RADAR_THEME_SERIES_META: Readonly<
+  Record<RadarThemeSeries, RadarThemeSeriesMeta>
+> = {
+  oriental: {
+    nameZh: '东方矿物 · 宋韵',
+    nameEn: 'Oriental Mineral',
+  },
+  nature: {
+    nameZh: '自然赛场 · 四时',
+    nameEn: 'Field & Seasons',
+  },
+  editorial: {
+    nameZh: '现代画报 · 印记',
+    nameEn: 'Art & Editorial',
+  },
+  arena: {
+    nameZh: '夜芒竞技 · 霓光',
+    nameEn: 'Night Arena',
+  },
+};
 
 /**
- * 完整继承自旧版 Flutter 的 13 套经典预设雷达图配色主题
- * 保留原预设 ID（preset_1 ~ preset_16）、中英文名称与精准四维 Hex 基准色值
+ * 12 套经 OKLCH 感知均匀与双态对比度（宣纸浅底 + 黑曜暗底）校准的高定预设配色
+ * 全部 48 个基准色严格位于 OKLCH L ∈ [0.52, 0.74] 黄金视觉窗口内
  */
 export const PRESET_RADAR_THEMES: readonly RadarThemeConfig[] = [
-  // 1. 古雅石庭（系统默认推荐）
+  // 系列一 · 东方矿物 (oriental)
+  // 1. 松烟玉魄（系统默认推荐）
   {
     id: 'preset_1',
-    name: '古雅石庭',
-    nameEn: 'Zen Rock Garden',
+    name: '松烟玉魄',
+    nameEn: 'Pine & Celadon',
+    series: 'oriental',
+    descZh: '松烟入墨，温玉映朱砂',
+    descEn: 'Celadon jade, warm amber & cinnabar',
     isCustom: false,
     isDefault: true,
-    athleticismColor: '#867468',
-    awarenessColor: '#D9D6CC',
-    techniqueColor: '#77796F',
-    mindColor: '#B45253',
+    athleticismColor: '#3E8E82',
+    awarenessColor: '#C8954D',
+    techniqueColor: '#4E769E',
+    mindColor: '#C96552',
   },
-  // 2. 烟雨江南
+  // 2. 千里江山
   {
     id: 'preset_2',
-    name: '烟雨江南',
-    nameEn: 'Misty Jiangnan',
+    name: '千里江山',
+    nameEn: 'Verdant Panorama',
+    series: 'oriental',
+    descZh: '石青石绿，泥金点胭脂',
+    descEn: 'Azurite, malachite & mineral ochre',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#877A51',
-    awarenessColor: '#AEC5BF',
-    techniqueColor: '#669890',
-    mindColor: '#9F81AA',
+    athleticismColor: '#2F72AB',
+    awarenessColor: '#2E9A74',
+    techniqueColor: '#CC883E',
+    mindColor: '#A65A78',
   },
-  // 3. 桃花春酿
+  // 3. 烟雨青瓷
   {
     id: 'preset_3',
-    name: '桃花春酿',
-    nameEn: 'Peach Blossom Spring',
+    name: '烟雨青瓷',
+    nameEn: 'Misty Ru-Ware',
+    series: 'oriental',
+    descZh: '雨过天青，竹影伴岩茶',
+    descEn: 'Song sky-celadon, bamboo & oolong',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#9E6582',
-    awarenessColor: '#D07C94',
-    techniqueColor: '#E4B3C0',
-    mindColor: '#F3D4E3',
+    athleticismColor: '#5896AE',
+    awarenessColor: '#8E729E',
+    techniqueColor: '#5D8E73',
+    mindColor: '#B38362',
   },
-  // 5. 暮夜星辰
+
+  // 系列二 · 自然赛场 (nature)
+  // 4. 秋柿晚照
+  {
+    id: 'preset_4',
+    name: '秋柿晚照',
+    nameEn: 'Persimmon Sunset',
+    series: 'nature',
+    descZh: '霜柿流丹，晚松映远岫',
+    descEn: 'Ripe persimmon, golden dusk & pine',
+    isCustom: false,
+    isDefault: false,
+    athleticismColor: '#E0683B',
+    awarenessColor: '#D19B38',
+    techniqueColor: '#378875',
+    mindColor: '#5E6EA3',
+  },
+  // 5. 极光峡湾
   {
     id: 'preset_5',
-    name: '暮夜星辰',
-    nameEn: 'Midnight Starlight',
+    name: '极光峡湾',
+    nameEn: 'Nordic Aurora',
+    series: 'nature',
+    descZh: '冰川极夜，冷翠交星紫',
+    descEn: 'Arctic emerald, glacier & amethyst',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#2C2E3A',
-    awarenessColor: '#45455B',
-    techniqueColor: '#6D798C',
-    mindColor: '#9CA7AF',
+    athleticismColor: '#2FA882',
+    awarenessColor: '#4297B8',
+    techniqueColor: '#5868C4',
+    mindColor: '#A464BA',
   },
-  // 6. 秋柿晚照
+  // 6. 樱风春野
   {
     id: 'preset_6',
-    name: '秋柿晚照',
-    nameEn: 'Autumn Persimmon Sunset',
+    name: '樱风春野',
+    nameEn: 'Sakura Meadow',
+    series: 'nature',
+    descZh: '山樱拂茵，晴风酿春杏',
+    descEn: 'Wild sakura, spring turf & apricot',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#E68E46',
-    awarenessColor: '#2F504C',
-    techniqueColor: '#563437',
-    mindColor: '#E7BEBE',
+    athleticismColor: '#D86688',
+    awarenessColor: '#52A074',
+    techniqueColor: '#5985BA',
+    mindColor: '#D6944C',
   },
-  // 8. 碧海青山
+
+  // 系列三 · 现代画报 (editorial)
+  // 7. 包豪斯印
+  {
+    id: 'preset_7',
+    name: '包豪斯印',
+    nameEn: 'Bauhaus Print',
+    series: 'editorial',
+    descZh: '魏玛版画，三原配翠微',
+    descEn: 'Archival vermilion, ochre & cobalt',
+    isCustom: false,
+    isDefault: false,
+    athleticismColor: '#DC4E3A',
+    awarenessColor: '#D69828',
+    techniqueColor: '#3268B2',
+    mindColor: '#289474',
+  },
+  // 8. 温网草地
   {
     id: 'preset_8',
-    name: '碧海青山',
-    nameEn: 'Azure Sea & Verdant Mountains',
+    name: '温网草地',
+    nameEn: 'Grand Slam Turf',
+    series: 'editorial',
+    descZh: '冠军草茵，皇紫配金杯',
+    descEn: 'Championship turf, violet & trophy',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#3C9A7F',
-    awarenessColor: '#2E89B6',
-    techniqueColor: '#A0A495',
-    mindColor: '#CDB39A',
+    athleticismColor: '#2A9260',
+    awarenessColor: '#8B58A8',
+    techniqueColor: '#CC8D3B',
+    mindColor: '#4884B2',
   },
-  // 9. 蒙德里安·绿野
+  // 9. 莫奈睡莲
   {
     id: 'preset_9',
-    name: '蒙德里安·绿野',
-    nameEn: 'Mondrian · Green Field',
+    name: '莫奈睡莲',
+    nameEn: 'Monet Lilypond',
+    series: 'editorial',
+    descZh: '吉维尼池，睡莲映鸢尾',
+    descEn: 'Waterlily rose, pond aqua & iris',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#019E51',
-    awarenessColor: '#F38E00',
-    techniqueColor: '#E93F28',
-    mindColor: '#007EC8',
+    athleticismColor: '#D46A80',
+    awarenessColor: '#489CA8',
+    techniqueColor: '#7C66B2',
+    mindColor: '#749E54',
   },
-  // 10. 蒙德里安·晴空
+
+  // 系列四 · 夜芒竞技 (arena)
+  // 10. 紫金王朝
   {
     id: 'preset_10',
-    name: '蒙德里安·晴空',
-    nameEn: 'Mondrian · Clear Sky',
+    name: '紫金王朝',
+    nameEn: 'Imperial Gold',
+    series: 'arena',
+    descZh: '紫冕流金，冰刃破炽焰',
+    descEn: 'Regal violet, trophy gold & ice cyan',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#00CDF7',
-    awarenessColor: '#194790',
-    techniqueColor: '#FFDB00',
-    mindColor: '#FF5231',
+    athleticismColor: '#885AC4',
+    awarenessColor: '#D99E2B',
+    techniqueColor: '#369EAD',
+    mindColor: '#D85450',
   },
-  // 12. 马蒂斯·紫韵
+  // 11. 黑曜流金
+  {
+    id: 'preset_11',
+    name: '黑曜流金',
+    nameEn: 'Obsidian Gold',
+    series: 'arena',
+    descZh: '香槟拉丝，冷钛锻赤铜',
+    descEn: 'Brushed champagne, titanium & copper',
+    isCustom: false,
+    isDefault: false,
+    athleticismColor: '#CFA042',
+    awarenessColor: '#5B73A8',
+    techniqueColor: '#3D8E7A',
+    mindColor: '#C86A52',
+  },
+  // 12. 霓虹夜赛
   {
     id: 'preset_12',
-    name: '马蒂斯·紫韵',
-    nameEn: 'Matisse · Purple Rhyme',
+    name: '霓虹夜赛',
+    nameEn: 'Cyber Floodlight',
+    series: 'arena',
+    descZh: '夜场灯塔，电光切荧光',
+    descEn: 'Laser cyan, turf volt & cyber neon',
     isCustom: false,
     isDefault: false,
-    athleticismColor: '#B982BD',
-    awarenessColor: '#26AC55',
-    techniqueColor: '#2896BD',
-    mindColor: '#444AB1',
-  },
-  // 13. 马蒂斯·深海
-  {
-    id: 'preset_13',
-    name: '马蒂斯·深海',
-    nameEn: 'Matisse · Deep Sea',
-    isCustom: false,
-    isDefault: false,
-    athleticismColor: '#198F9B',
-    awarenessColor: '#F1521A',
-    techniqueColor: '#1D36AC',
-    mindColor: '#690813',
-  },
-  // 14. 马蒂斯·活力
-  {
-    id: 'preset_14',
-    name: '马蒂斯·活力',
-    nameEn: 'Matisse · Vitality',
-    isCustom: false,
-    isDefault: false,
-    athleticismColor: '#7AB206',
-    awarenessColor: '#F68703',
-    techniqueColor: '#1E59D0',
-    mindColor: '#BF1413',
-  },
-  // 15. 暮色霞光
-  {
-    id: 'preset_15',
-    name: '暮色霞光',
-    nameEn: 'Twilight Glow',
-    isCustom: false,
-    isDefault: false,
-    athleticismColor: '#5B2C37',
-    awarenessColor: '#AD6C29',
-    techniqueColor: '#495D34',
-    mindColor: '#6C559B',
-  },
-  // 16. 律动霓虹
-  {
-    id: 'preset_16',
-    name: '律动霓虹',
-    nameEn: 'Dynamic Neon',
-    isCustom: false,
-    isDefault: false,
-    athleticismColor: '#4100F5',
-    awarenessColor: '#CDF564',
-    techniqueColor: '#9BF0E1',
-    mindColor: '#F037A5',
+    athleticismColor: '#18A89E',
+    awarenessColor: '#74AA2A',
+    techniqueColor: '#6A58D6',
+    mindColor: '#E24682',
   },
 ] as const;
 
+/** 旧版遗留预设 ID（preset_13 ~ preset_16）向新版同系高定主题的无损兼容映射表 */
+const LEGACY_PRESET_ID_FALLBACK: Readonly<Record<string, string>> = {
+  preset_13: 'preset_8',
+  preset_14: 'preset_7',
+  preset_15: 'preset_11',
+  preset_16: 'preset_12',
+};
+
 /**
- * 默认系统雷达图主题（古雅石庭 preset_1）
+ * 默认系统雷达图主题（松烟玉魄 preset_1）
  */
 export const DEFAULT_RADAR_THEME: RadarThemeConfig = PRESET_RADAR_THEMES[0]!;
 
@@ -190,7 +271,7 @@ export function getCategoryColorFromTheme(
 }
 
 /**
- * 根据主题 ID 获取主题配置（支持在预设和用户自定义列表中检索，回退为默认主题）
+ * 根据主题 ID 获取主题配置（支持在自定义列表、新版 12 套预设与旧版遗留 ID 中检索，最终回退为默认主题）
  */
 export function getRadarThemeById(
   id: string,
@@ -203,6 +284,13 @@ export function getRadarThemeById(
   const preset = PRESET_RADAR_THEMES.find((t) => t.id === id);
   if (preset) {
     return preset;
+  }
+  const fallbackId = LEGACY_PRESET_ID_FALLBACK[id];
+  if (fallbackId) {
+    const mapped = PRESET_RADAR_THEMES.find((t) => t.id === fallbackId);
+    if (mapped) {
+      return mapped;
+    }
   }
   return DEFAULT_RADAR_THEME;
 }

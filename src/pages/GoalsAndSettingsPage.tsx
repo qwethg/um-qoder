@@ -17,7 +17,11 @@ import {
 import { useApp } from '../context/AppContext';
 import { ABILITIES, CATEGORY_META, HORIZON_ARCHETYPE_PRESETS } from '../constants/abilities';
 import type { HorizonArchetypeId } from '../types/domain';
-import { PRESET_RADAR_THEMES } from '../constants/themes';
+import {
+  PRESET_RADAR_THEMES,
+  RADAR_THEME_SERIES_META,
+  RADAR_THEME_SERIES_ORDER,
+} from '../constants/themes';
 import {
   AI_PROVIDERS,
   DEFAULT_COACH_SYSTEM_PROMPT,
@@ -105,10 +109,10 @@ export function GoalsAndSettingsPage({
   // 2. 自定义主题创建器状态
   const [isCreatingTheme, setIsCreatingTheme] = useState(false);
   const [customThemeName, setCustomThemeName] = useState('');
-  const [customAthColor, setCustomAthColor] = useState('#2F504C');
-  const [customAwrColor, setCustomAwrColor] = useState('#58B8AC');
-  const [customTecColor, setCustomTecColor] = useState('#77796F');
-  const [customMntColor, setCustomMntColor] = useState('#B45253');
+  const [customAthColor, setCustomAthColor] = useState('#3E8E82');
+  const [customAwrColor, setCustomAwrColor] = useState('#C8954D');
+  const [customTecColor, setCustomTecColor] = useState('#4E769E');
+  const [customMntColor, setCustomMntColor] = useState('#C96552');
 
   const handleCreateCustomTheme = async () => {
     if (!customThemeName.trim()) return;
@@ -628,11 +632,11 @@ export function GoalsAndSettingsPage({
           </div>
         </div>
 
-        {/* 13 套预设主题画廊 */}
-        <div className="space-y-3">
+        {/* 12 套高定预设主题画廊（四大美学系列分组） */}
+        <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-[var(--text-primary)]">
-              {isZh ? '预设 13 套经典雷达配色画廊' : '13 Preset Radar Themes'}
+              {isZh ? '预设 12 套高定雷达配色画廊' : '12 Curated Radar Palettes'}
             </h3>
             <button
               type="button"
@@ -644,60 +648,94 @@ export function GoalsAndSettingsPage({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {PRESET_RADAR_THEMES.map((theme) => {
-              const isActive = currentRadarTheme.id === theme.id;
+          <div className="space-y-4">
+            {RADAR_THEME_SERIES_ORDER.map((seriesKey) => {
+              const seriesMeta = RADAR_THEME_SERIES_META[seriesKey];
+              const seriesThemes = PRESET_RADAR_THEMES.filter(
+                (th) => th.series === seriesKey,
+              );
 
               return (
-                <div
-                  key={theme.id}
-                  onClick={() => void selectRadarTheme(theme.id)}
-                  className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
-                    isActive
-                      ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)]/8 shadow-xs ring-1 ring-[var(--brand-accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center space-x-1.5">
-                      <span className="font-semibold text-xs text-[var(--text-primary)]">
-                        {theme.name}
-                      </span>
-                      {theme.isDefault && (
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] font-mono">
-                          默认
-                        </span>
-                      )}
-                    </div>
-                    {theme.nameEn && (
-                      <span className="text-[11px] text-[var(--text-muted)] font-mono block">
-                        {theme.nameEn}
-                      </span>
-                    )}
+                <div key={seriesKey} className="space-y-2">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--text-muted)]">
+                      {isZh ? seriesMeta.nameZh : seriesMeta.nameEn}
+                    </span>
                   </div>
 
-                  {/* 四维色块预览条 */}
-                  <div className="flex items-center space-x-1 shrink-0">
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/10 shadow-xs"
-                      style={{ backgroundColor: theme.athleticismColor }}
-                      title="身体"
-                    />
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/10 shadow-xs"
-                      style={{ backgroundColor: theme.awarenessColor }}
-                      title="意识"
-                    />
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/10 shadow-xs"
-                      style={{ backgroundColor: theme.techniqueColor }}
-                      title="技术"
-                    />
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/10 shadow-xs"
-                      style={{ backgroundColor: theme.mindColor }}
-                      title="心灵"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {seriesThemes.map((theme) => {
+                      const isActive = currentRadarTheme.id === theme.id;
+                      const subtitle = isZh
+                        ? (theme.descZh ?? theme.nameEn)
+                        : theme.nameEn;
+
+                      return (
+                        <div
+                          key={theme.id}
+                          onClick={() => void selectRadarTheme(theme.id)}
+                          className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                            isActive
+                              ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)]/8 shadow-xs ring-1 ring-[var(--brand-accent)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center space-x-1.5">
+                              <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
+                                {isZh ? theme.name : (theme.nameEn ?? theme.name)}
+                              </span>
+                              {theme.isDefault && (
+                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] font-mono shrink-0">
+                                  {isZh ? '默认' : 'Default'}
+                                </span>
+                              )}
+                            </div>
+                            {subtitle && (
+                              <span className="text-[11px] text-[var(--text-muted)] font-editorial block truncate mt-0.5">
+                                {subtitle}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* 四维色块预览条（内嵌昼夜自适应微描边） */}
+                          <div className="flex items-center space-x-1 shrink-0">
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{
+                                backgroundColor: theme.athleticismColor,
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
+                              title={isZh ? '身体' : 'Athleticism'}
+                            />
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{
+                                backgroundColor: theme.awarenessColor,
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
+                              title={isZh ? '意识' : 'Awareness'}
+                            />
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{
+                                backgroundColor: theme.techniqueColor,
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
+                              title={isZh ? '技术' : 'Technique'}
+                            />
+                            <span
+                              className="w-4 h-4 rounded-full"
+                              style={{
+                                backgroundColor: theme.mindColor,
+                                boxShadow: 'inset 0 0 0 1px var(--border-strong)',
+                              }}
+                              title={isZh ? '心灵' : 'Mind'}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );

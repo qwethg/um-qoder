@@ -19,6 +19,12 @@ import {
   getSectorAngles,
 } from '../src/lib/wheelGeometry';
 import type { Point2D } from '../src/types/domain';
+import {
+  DEFAULT_RADAR_THEME,
+  PRESET_RADAR_THEMES,
+  RADAR_THEME_SERIES_ORDER,
+  getRadarThemeById,
+} from '../src/constants/themes';
 
 /** 计算二维向量叉积 (b - a) x (c - a)，用于严格检验三点共线性与线段平行性 */
 function crossProduct2D(a: Point2D, b: Point2D, c: Point2D): number {
@@ -325,5 +331,71 @@ describe('wheelGeometry - 正十二边形蛛网与等腰梯形花瓣几何引擎
         distance2D({ x: 250, y: 250 }, anchor.innerBadgePoint),
       ).toBeCloseTo(150 * 0.68, 5);
     }
+  });
+});
+
+describe('PRESET_RADAR_THEMES - 12 套高定双态色谱感知均匀与对比度门禁', () => {
+  it('严格包含 12 套唯一 ID 的预设主题，且四大美学系列各占 3 套', () => {
+    expect(PRESET_RADAR_THEMES).toHaveLength(12);
+    expect(DEFAULT_RADAR_THEME.id).toBe('preset_1');
+    expect(DEFAULT_RADAR_THEME.isDefault).toBe(true);
+
+    const ids = PRESET_RADAR_THEMES.map((t) => t.id);
+    expect(new Set(ids).size).toBe(12);
+    for (let i = 1; i <= 12; i += 1) {
+      expect(ids).toContain(`preset_${i}`);
+    }
+
+    for (const seriesKey of RADAR_THEME_SERIES_ORDER) {
+      const count = PRESET_RADAR_THEMES.filter(
+        (t) => t.series === seriesKey,
+      ).length;
+      expect(count).toBe(3);
+    }
+  });
+
+  it('全部 48 个基准色位于 OKLCH 黄金明度/色度窗口且四维两两感知色差 >= 0.08', () => {
+    for (const theme of PRESET_RADAR_THEMES) {
+      const hexList = [
+        theme.athleticismColor,
+        theme.awarenessColor,
+        theme.techniqueColor,
+        theme.mindColor,
+      ];
+
+      const labs = hexList.map((hex) => {
+        const lch = hexToOklch(hex);
+        // 验证双态黄金明度与色度窗口，避免暗底死黑与浅底泛白隐形
+        expect(lch.l).toBeGreaterThanOrEqual(0.5);
+        expect(lch.l).toBeLessThanOrEqual(0.76);
+        expect(lch.c).toBeGreaterThanOrEqual(0.05);
+
+        const rad = (lch.h * Math.PI) / 180;
+        return {
+          l: lch.l,
+          a: lch.c * Math.cos(rad),
+          b: lch.c * Math.sin(rad),
+        };
+      });
+
+      for (let i = 0; i < labs.length; i += 1) {
+        for (let j = i + 1; j < labs.length; j += 1) {
+          const c1 = labs[i]!;
+          const c2 = labs[j]!;
+          const deltaE = Math.hypot(c1.l - c2.l, c1.a - c2.a, c1.b - c2.b);
+          expect(deltaE).toBeGreaterThanOrEqual(0.08);
+        }
+      }
+    }
+  });
+
+  it('getRadarThemeById 兼容旧版遗留 preset_13..16 与未知 ID 回退', () => {
+    expect(getRadarThemeById('preset_13').id).toBe('preset_8');
+    expect(getRadarThemeById('preset_14').id).toBe('preset_7');
+    expect(getRadarThemeById('preset_15').id).toBe('preset_11');
+    expect(getRadarThemeById('preset_16').id).toBe('preset_12');
+    expect(getRadarThemeById('non_existent_theme_id').id).toBe(
+      DEFAULT_RADAR_THEME.id,
+    );
   });
 });

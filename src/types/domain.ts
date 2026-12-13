@@ -175,14 +175,23 @@ export interface PlayerProfile {
   avatarDataUrl?: string;
 }
 
-/** 雷达图配色主题配置（对应预设 13 套主题及用户自定义主题） */
+/** 雷达图预设配色四大美学系列标识 */
+export type RadarThemeSeries = 'oriental' | 'nature' | 'editorial' | 'arena';
+
+/** 雷达图配色主题配置（对应 12 套高定预设主题及用户自定义主题） */
 export interface RadarThemeConfig {
-  /** 主题 ID（预设保持 preset_1..preset_16 不变） */
+  /** 主题 ID（预设为 preset_1..preset_12，兼容旧版 preset_13..preset_16） */
   id: string;
   /** 中文主题名 */
   name: string;
   /** 英文主题名 */
   nameEn?: string;
+  /** 所属美学系列分组（仅系统高定预设包含） */
+  series?: RadarThemeSeries;
+  /** 中文色彩意境短笺 */
+  descZh?: string;
+  /** 英文色彩意境短笺 */
+  descEn?: string;
   /** 是否为用户自定义主题 */
   isCustom: boolean;
   /** 是否为系统默认主题 */
