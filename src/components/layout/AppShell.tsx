@@ -323,14 +323,21 @@ export const AppShell: FC<AppShellProps> = ({
                   <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
                     {playerProfile.nickname || (isZh ? '飞盘选手' : 'Player')}
                   </span>
-                  <div className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)] truncate">
+                  <div className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)] min-w-0">
                     {playerProfile.jerseyNumber && (
-                      <span className="font-mono-tabular font-bold text-[var(--brand-accent)]">
+                      <span className="font-mono-tabular font-bold text-[var(--brand-accent)] flex-shrink-0">
                         #{playerProfile.jerseyNumber}
                       </span>
                     )}
-                    {playerProfile.role && <span>{playerProfile.role}</span>}
-                    {playerProfile.teamName && !playerProfile.role && <span>{playerProfile.teamName}</span>}
+                    {playerProfile.role && (
+                      <span className="flex-shrink-0">{playerProfile.role}</span>
+                    )}
+                    {playerProfile.role && playerProfile.teamName && (
+                      <span className="opacity-50 flex-shrink-0">·</span>
+                    )}
+                    {playerProfile.teamName && (
+                      <span className="truncate">{playerProfile.teamName}</span>
+                    )}
                   </div>
                 </div>
               </div>
