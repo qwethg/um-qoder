@@ -1,5 +1,4 @@
 import { memo, useCallback, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
 import {
   BookOpen,
   Calendar,
@@ -611,11 +610,7 @@ export function DashboardPage() {
   if (!latestAssessment || !latestMetrics) {
     return (
       <div className="mx-auto flex min-h-[76vh] max-w-2xl flex-col items-center justify-center px-4 py-12 text-center">
-        <motion.div
-          animate={{ scale: [0.985, 1.015, 0.985], opacity: [0.85, 1, 0.85] }}
-          transition={{ duration: 5.5, repeat: Infinity, ease: 'easeInOut' }}
-          className="mb-8 w-64 sm:w-72"
-        >
+        <div className="uw-breathe mb-8 w-64 sm:w-72">
           <UltimateWheelChart
             scores={emptyZeroScores}
             theme={currentRadarTheme}
@@ -623,7 +618,7 @@ export function DashboardPage() {
             compact
             size={280}
           />
-        </motion.div>
+        </div>
 
         <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
           <span
@@ -721,10 +716,8 @@ export function DashboardPage() {
     <div className="space-y-6 pb-10">
       {/* 深度正念校准温和提醒条 */}
       {showRecalibrationBanner && (
-        <motion.div
-          initial={{ opacity: 0, y: -8 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:px-5"
+        <div
+          className="uw-fade-down surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:px-5"
           style={{ borderLeft: '3px solid var(--brand-accent)' }}
         >
           <div className="space-y-1">
@@ -763,7 +756,7 @@ export function DashboardPage() {
               {t('dashboardRecalibrationDismiss')}
             </button>
           </div>
-        </motion.div>
+        </div>
       )}
 
       {/* 顶部工作室标题、当前篇章徽章、盲评印记与快捷评估/分享动作栏 */}

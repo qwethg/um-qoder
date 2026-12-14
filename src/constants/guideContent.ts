@@ -1,3 +1,8 @@
+import {
+  parseMarkdownBlocks,
+  type MarkdownBlock,
+} from '../lib/lightMarkdown';
+
 /**
  * 首次进入欢迎导览卡片接口契约
  */
@@ -234,3 +239,27 @@ If you just want to toss discs and have fun with friends on the grass, leave the
 
 *Trust the process, and let things take their natural course.*
 `;
+
+/**
+ * 模块级静态预解析指南块缓存（指南文本永不变更，首次按需解析后永久命中，渲染耗时 <1ms）
+ */
+let cachedGuideBlocksZh: readonly MarkdownBlock[] | null = null;
+let cachedGuideBlocksEn: readonly MarkdownBlock[] | null = null;
+
+/**
+ * 获取缓存后的《Off-Beat》哲学指南预解析块数组
+ */
+export function getCachedGuideBlocks(
+  lang: 'zh' | 'en',
+): readonly MarkdownBlock[] {
+  if (lang === 'zh') {
+    if (!cachedGuideBlocksZh) {
+      cachedGuideBlocksZh = parseMarkdownBlocks(GUIDE_ARTICLE_MARKDOWN);
+    }
+    return cachedGuideBlocksZh;
+  }
+  if (!cachedGuideBlocksEn) {
+    cachedGuideBlocksEn = parseMarkdownBlocks(GUIDE_ARTICLE_MARKDOWN_EN);
+  }
+  return cachedGuideBlocksEn;
+}

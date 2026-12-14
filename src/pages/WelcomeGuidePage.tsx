@@ -1,6 +1,4 @@
-import { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import { AnimatePresence, motion } from 'motion/react';
+import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,13 +14,44 @@ import {
   GUIDE_ARTICLE_MARKDOWN,
   GUIDE_ARTICLE_MARKDOWN_EN,
   ONBOARDING_SLIDES,
+  getCachedGuideBlocks,
 } from '../constants/guideContent';
 import { createTranslator } from '../constants/i18n';
+import { IncrementalMarkdown } from '../lib/lightMarkdown';
 
 interface WelcomeGuidePageProps {
   /** 模式：4 幕导览或《Off-Beat》长文哲学指南 */
   mode?: 'welcome' | 'guide';
 }
+
+/** 预计算欢迎页 12 瓣正十二边形等腰梯形固定顶点串，避免每次切幕重复三角函数运算 */
+const ONBOARDING_SVG_SIZE = 260;
+const ONBOARDING_SVG_CENTER = ONBOARDING_SVG_SIZE / 2;
+const ONBOARDING_OUTER_R = 96;
+const ONBOARDING_INNER_R = 24;
+
+const ONBOARDING_PETAL_POINTS: readonly string[] = Array.from(
+  { length: 12 },
+  (_, i) => {
+    const angleDeg = -90 + i * 30;
+    const angleRad = (angleDeg * Math.PI) / 180;
+    const halfAngle = (15 * Math.PI) / 180;
+
+    const leftRad = angleRad - halfAngle;
+    const rightRad = angleRad + halfAngle;
+
+    const p1x = ONBOARDING_SVG_CENTER + ONBOARDING_INNER_R * Math.cos(leftRad);
+    const p1y = ONBOARDING_SVG_CENTER + ONBOARDING_INNER_R * Math.sin(leftRad);
+    const p2x = ONBOARDING_SVG_CENTER + ONBOARDING_OUTER_R * Math.cos(leftRad);
+    const p2y = ONBOARDING_SVG_CENTER + ONBOARDING_OUTER_R * Math.sin(leftRad);
+    const p3x = ONBOARDING_SVG_CENTER + ONBOARDING_OUTER_R * Math.cos(rightRad);
+    const p3y = ONBOARDING_SVG_CENTER + ONBOARDING_OUTER_R * Math.sin(rightRad);
+    const p4x = ONBOARDING_SVG_CENTER + ONBOARDING_INNER_R * Math.cos(rightRad);
+    const p4y = ONBOARDING_SVG_CENTER + ONBOARDING_INNER_R * Math.sin(rightRad);
+
+    return `${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)} ${p3x.toFixed(1)},${p3y.toFixed(1)} ${p4x.toFixed(1)},${p4y.toFixed(1)}`;
+  },
+);
 
 /**
  * 欢迎导览与《Off-Beat》哲学指南页面组件
@@ -39,111 +68,94 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
   } = useApp();
 
   const isZh = preferences.language === 'zh';
-  const t = createTranslator(preferences.language);
+  const t = useMemo(
+    () => createTranslator(preferences.language),
+    [preferences.language],
+  );
 
   // 导览卡片当前处于第几步 (0..3 对应 1..4 幕)
   const [currentStep, setCurrentStep] = useState(0);
   // 指南模式下是否强制切换查看中文原文
   const [showOriginalChinese, setShowOriginalChinese] = useState(false);
 
-  // 渲染正十二边形等腰梯形几何微动效图腾
+  // 渲染正十二边形等腰梯形纯 CSS 过渡几何微动效图腾（零 motion 依赖）
   const renderDodecagonGraphic = (activePetals: number) => {
-    const size = 260;
-    const center = size / 2;
-    const radius = 96;
-    const innerRadius = 24;
-
-    const petals = [];
-    for (let i = 0; i < 12; i++) {
-      const angleDeg = -90 + i * 30;
-      const angleRad = (angleDeg * Math.PI) / 180;
-      const halfAngle = (15 * Math.PI) / 180;
-
-      const leftRad = angleRad - halfAngle;
-      const rightRad = angleRad + halfAngle;
-
-      const p1x = center + innerRadius * Math.cos(leftRad);
-      const p1y = center + innerRadius * Math.sin(leftRad);
-      const p2x = center + radius * Math.cos(leftRad);
-      const p2y = center + radius * Math.sin(leftRad);
-      const p3x = center + radius * Math.cos(rightRad);
-      const p3y = center + radius * Math.sin(rightRad);
-      const p4x = center + innerRadius * Math.cos(rightRad);
-      const p4y = center + innerRadius * Math.sin(rightRad);
-
-      const isActive = i < activePetals;
-      const points = `${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)} ${p3x.toFixed(1)},${p3y.toFixed(1)} ${p4x.toFixed(1)},${p4y.toFixed(1)}`;
-
-      petals.push(
-        <motion.polygon
-          key={i}
-          points={points}
-          initial={false}
-          animate={{
-            fill: isActive
-              ? resolvedTheme === 'dark'
-                ? 'rgba(88, 184, 172, 0.72)'
-                : 'rgba(47, 80, 76, 0.76)'
-              : resolvedTheme === 'dark'
-                ? 'rgba(237, 241, 247, 0.05)'
-                : 'rgba(23, 24, 26, 0.05)',
-            stroke: isActive
-              ? resolvedTheme === 'dark'
-                ? '#58B8AC'
-                : '#2F504C'
-              : resolvedTheme === 'dark'
-                ? 'rgba(237, 241, 247, 0.12)'
-                : 'rgba(23, 24, 26, 0.12)',
-            strokeWidth: isActive ? 1.5 : 1,
-            scale: isActive ? 1.02 : 1,
-          }}
-          transition={{ duration: 0.45, ease: 'easeOut' }}
-        />,
-      );
-    }
+    const isDark = resolvedTheme === 'dark';
 
     return (
       <div className="relative flex items-center justify-center py-6">
         <svg
-          width={size}
-          height={size}
-          viewBox={`0 0 ${size} ${size}`}
+          width={ONBOARDING_SVG_SIZE}
+          height={ONBOARDING_SVG_SIZE}
+          viewBox={`0 0 ${ONBOARDING_SVG_SIZE} ${ONBOARDING_SVG_SIZE}`}
           className="overflow-visible filter drop-shadow-sm"
         >
           {/* 同心正十二边形背景刻度 */}
           <circle
-            cx={center}
-            cy={center}
-            r={radius}
+            cx={ONBOARDING_SVG_CENTER}
+            cy={ONBOARDING_SVG_CENTER}
+            r={ONBOARDING_OUTER_R}
             fill="none"
             stroke="var(--border-subtle)"
             strokeDasharray="3 3"
             strokeWidth="1"
           />
           <circle
-            cx={center}
-            cy={center}
-            r={radius * 0.5}
+            cx={ONBOARDING_SVG_CENTER}
+            cy={ONBOARDING_SVG_CENTER}
+            r={ONBOARDING_OUTER_R * 0.5}
             fill="none"
             stroke="var(--border-subtle)"
             strokeDasharray="2 2"
             strokeWidth="0.75"
           />
-          {petals}
+          {ONBOARDING_PETAL_POINTS.map((points, i) => {
+            const isActive = i < activePetals;
+            const fill = isActive
+              ? isDark
+                ? 'rgba(88, 184, 172, 0.72)'
+                : 'rgba(47, 80, 76, 0.76)'
+              : isDark
+                ? 'rgba(237, 241, 247, 0.05)'
+                : 'rgba(23, 24, 26, 0.05)';
+            const stroke = isActive
+              ? isDark
+                ? '#58B8AC'
+                : '#2F504C'
+              : isDark
+                ? 'rgba(237, 241, 247, 0.12)'
+                : 'rgba(23, 24, 26, 0.12)';
+
+            return (
+              <polygon
+                key={i}
+                points={points}
+                fill={fill}
+                stroke={stroke}
+                strokeWidth={isActive ? 1.5 : 1}
+                style={{
+                  transition:
+                    'fill 450ms ease-out, stroke 450ms ease-out, transform 450ms ease-out',
+                  transformOrigin: `${ONBOARDING_SVG_CENTER}px ${ONBOARDING_SVG_CENTER}px`,
+                  transform: isActive ? 'scale(1.02)' : 'scale(1)',
+                }}
+              />
+            );
+          })}
           {/* 轴心点 */}
           <circle
-            cx={center}
-            cy={center}
-            r={innerRadius - 4}
+            cx={ONBOARDING_SVG_CENTER}
+            cy={ONBOARDING_SVG_CENTER}
+            r={ONBOARDING_INNER_R - 4}
             fill="var(--bg-surface)"
             stroke="var(--border-strong)"
             strokeWidth="1.5"
           />
           <circle
-            cx={center}
-            cy={center}
+            cx={ONBOARDING_SVG_CENTER}
+            cy={ONBOARDING_SVG_CENTER}
             r={4}
-            fill={resolvedTheme === 'dark' ? '#58B8AC' : '#2F504C'}
+            fill={isDark ? '#58B8AC' : '#2F504C'}
           />
         </svg>
       </div>
@@ -207,39 +219,33 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
           </div>
         </header>
 
-        {/* 主导览卡片内容 */}
+        {/* 主导览卡片内容（纯 CSS 关键帧切幕动效 uw-slide-in） */}
         <main className="max-w-xl w-full mx-auto my-auto py-8">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentStep}
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -14 }}
-              transition={{ duration: 0.35, ease: 'easeOut' }}
-              className="flex flex-col items-center text-center"
-            >
-              {/* 几何飞盘之轮微图腾 */}
-              {renderDodecagonGraphic(slide.petalCount)}
+          <div
+            key={currentStep}
+            className="uw-slide-in flex flex-col items-center text-center"
+          >
+            {/* 几何飞盘之轮微图腾 */}
+            {renderDodecagonGraphic(slide.petalCount)}
 
-              {/* 标题与副标题 */}
-              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)] mt-2 mb-2">
-                {isZh ? slide.titleZh : slide.titleEn}
-              </h1>
-              <p className="text-sm sm:text-base font-medium text-[var(--brand-accent)] mb-5">
-                {isZh ? slide.subtitleZh : slide.subtitleEn}
-              </p>
+            {/* 标题与副标题 */}
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)] mt-2 mb-2">
+              {isZh ? slide.titleZh : slide.titleEn}
+            </h1>
+            <p className="text-sm sm:text-base font-medium text-[var(--brand-accent)] mb-5">
+              {isZh ? slide.subtitleZh : slide.subtitleEn}
+            </p>
 
-              {/* 理念正文 */}
-              <p className="text-sm sm:text-base leading-relaxed text-[var(--text-secondary)] max-w-md mx-auto mb-6">
-                {isZh ? slide.bodyZh : slide.bodyEn}
-              </p>
+            {/* 理念正文 */}
+            <p className="text-sm sm:text-base leading-relaxed text-[var(--text-secondary)] max-w-md mx-auto mb-6">
+              {isZh ? slide.bodyZh : slide.bodyEn}
+            </p>
 
-              {/* 人文金句引语 */}
-              <blockquote className="font-editorial text-base sm:text-lg italic text-[var(--text-primary)] px-6 py-2.5 rounded-lg border-l-2 border-[var(--brand-accent)] bg-[var(--bg-subtle)]/60 my-2 max-w-md">
-                {isZh ? slide.quoteZh : slide.quoteEn}
-              </blockquote>
-            </motion.div>
-          </AnimatePresence>
+            {/* 人文金句引语 */}
+            <blockquote className="font-editorial text-base sm:text-lg italic text-[var(--text-primary)] px-6 py-2.5 rounded-lg border-l-2 border-[var(--brand-accent)] bg-[var(--bg-subtle)]/60 my-2 max-w-md">
+              {isZh ? slide.quoteZh : slide.quoteEn}
+            </blockquote>
+          </div>
         </main>
 
         {/* 底栏步骤导航与操作 CTA */}
@@ -289,7 +295,11 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
             ) : (
               <button
                 type="button"
-                onClick={() => setCurrentStep((prev) => Math.min(ONBOARDING_SLIDES.length - 1, prev + 1))}
+                onClick={() =>
+                  setCurrentStep((prev) =>
+                    Math.min(ONBOARDING_SLIDES.length - 1, prev + 1),
+                  )
+                }
                 className="flex items-center space-x-2 px-6 py-2.5 rounded-lg text-sm font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] hover:opacity-90 active:scale-98 transition-all"
               >
                 <span>{isZh ? '下一幕' : 'Next'}</span>
@@ -317,10 +327,10 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
   }
 
   // ==================== 模式二：《Off-Beat Ultimate-02》长文阅读器 (/guide) ====================
+  const guideLang = isZh || showOriginalChinese ? 'zh' : 'en';
   const markdownText =
-    isZh || showOriginalChinese
-      ? GUIDE_ARTICLE_MARKDOWN
-      : GUIDE_ARTICLE_MARKDOWN_EN;
+    guideLang === 'zh' ? GUIDE_ARTICLE_MARKDOWN : GUIDE_ARTICLE_MARKDOWN_EN;
+  const parsedGuideBlocks = getCachedGuideBlocks(guideLang);
 
   return (
     <div
@@ -347,7 +357,9 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
                 onClick={() => setShowOriginalChinese(!showOriginalChinese)}
                 className="text-xs px-3 py-1.5 rounded-full border border-[var(--border-subtle)] hover:border-[var(--brand-accent)] text-[var(--text-secondary)] transition-colors"
               >
-                {showOriginalChinese ? 'View English Translation' : '查看中文原文 (Original Chinese)'}
+                {showOriginalChinese
+                  ? 'View English Translation'
+                  : '查看中文原文 (Original Chinese)'}
               </button>
             )}
 
@@ -366,59 +378,13 @@ export function WelcomeGuidePage({ mode = 'welcome' }: WelcomeGuidePageProps) {
           </div>
         </div>
 
-        {/* 杂志级排版正文区 */}
+        {/* 杂志级排版正文区（命中模块级预解析缓存，零运行时语法树开销） */}
         <article className="prose prose-neutral dark:prose-invert max-w-none font-editorial leading-relaxed tracking-normal">
-          <ReactMarkdown
-            components={{
-              h1: ({ children }) => (
-                <h1 className="font-sans text-2xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] mt-6 mb-4">
-                  {children}
-                </h1>
-              ),
-              h2: ({ children }) => (
-                <h2 className="font-sans text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)] mt-10 mb-3 border-b border-[var(--border-subtle)] pb-2">
-                  {children}
-                </h2>
-              ),
-              p: ({ children }) => (
-                <p className="text-base sm:text-lg leading-relaxed text-[var(--text-secondary)] mb-5">
-                  {children}
-                </p>
-              ),
-              li: ({ children }) => (
-                <li className="text-base sm:text-lg leading-relaxed text-[var(--text-secondary)] mb-2">
-                  {children}
-                </li>
-              ),
-              strong: ({ children }) => (
-                <strong className="font-semibold text-[var(--text-primary)] font-sans">
-                  {children}
-                </strong>
-              ),
-              blockquote: ({ children }) => (
-                <blockquote className="border-l-4 border-[var(--brand-accent)] pl-4 italic text-[var(--text-primary)] my-6 bg-[var(--bg-subtle)]/50 py-2 rounded-r">
-                  {children}
-                </blockquote>
-              ),
-              img: ({ src, alt }) => (
-                <div className="my-6 flex flex-col items-center">
-                  <img
-                    src={src}
-                    alt={alt || 'Guide illustration'}
-                    className="rounded-xl border border-[var(--border-subtle)] max-h-96 object-contain shadow-sm"
-                    loading="lazy"
-                  />
-                  {alt && (
-                    <span className="text-xs text-[var(--text-muted)] mt-2 font-mono">
-                      {alt}
-                    </span>
-                  )}
-                </div>
-              ),
-            }}
-          >
-            {markdownText}
-          </ReactMarkdown>
+          <IncrementalMarkdown
+            content={markdownText}
+            preParsedBlocks={parsedGuideBlocks}
+            variant="guide"
+          />
         </article>
 
         {/* 底部行动号召 CTA */}

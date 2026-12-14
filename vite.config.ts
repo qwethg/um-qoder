@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// Ultimate Wheel v2 构建、分包策略、PWA 按需离线清单与 Vitest 单元测试配置
+// Ultimate Wheel v2 构建、零冗余核心分包策略、PWA 按需离线清单与 Vitest 单元测试配置
 export default defineConfig({
   base: '/',
   esbuild: {
@@ -13,29 +13,13 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        // 将核心运行时依赖拆分为独立长效缓存分包，消除 >500kB 单包体积告警
+        // 仅保留 React 核心与 Lucide 图标长效缓存分包，已彻底移除 dexie / motion / react-markdown 第三方运行时依赖
         manualChunks(id) {
           if (!id.includes('node_modules')) {
             return undefined;
           }
-          if (
-            id.includes('react-markdown') ||
-            id.includes('remark-') ||
-            id.includes('rehype-') ||
-            id.includes('micromark') ||
-            id.includes('mdast-') ||
-            id.includes('unist-') ||
-            id.includes('hast-') ||
-            id.includes('unified') ||
-            id.includes('vfile')
-          ) {
-            return 'vendor-markdown';
-          }
-          if (id.includes('motion') || id.includes('framer-motion')) {
-            return 'vendor-motion';
-          }
-          if (id.includes('dexie')) {
-            return 'vendor-dexie';
+          if (id.includes('lucide-react')) {
+            return 'vendor-lucide';
           }
           if (
             id.includes('/react/') ||

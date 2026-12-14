@@ -53,6 +53,8 @@ export interface StreamAiCoachResult {
   parsed: ParsedAiCoachOutput;
   /** 是否命中了本地纯离线缓存 */
   fromCache: boolean;
+  /** 回写判词、摘要与灵魂一问后的最新评估记录（供调用方局部内存 patch，避免全库重读） */
+  updatedAssessment: AssessmentRecord;
 }
 
 /**
@@ -82,9 +84,9 @@ export async function computeInputHash(data: string): Promise<string> {
 }
 
 /**
- * 组装发送给大模型教练的 Prompt 正文
+ * 组装发送给大模型教练的 Prompt 正文（导出以便单元测试精准校验提示词质量）
  */
-function buildCoachUserPrompt(
+export function buildCoachUserPrompt(
   assessment: AssessmentRecord,
   goalSettings: GoalSettingRecord[] = [],
   comparisonAssessment?: AssessmentRecord | null,
@@ -129,17 +131,20 @@ function buildCoachUserPrompt(
     let tenGoalDesc = '';
     if (goal?.scoreDescriptions) {
       if (score >= 9 && goal.scoreDescriptions[10]) {
+        // 达到 9 分及以上时仅输出一次 10 分理想锚点，避免与下方 10 分理想态重复拼接
         currentTierDesc = ` [10分理想: ${goal.scoreDescriptions[10]}]`;
-      } else if (score >= 6.5 && goal.scoreDescriptions[7]) {
-        currentTierDesc = ` [7分目标: ${goal.scoreDescriptions[7]}]`;
-      } else if (score >= 4 && goal.scoreDescriptions[5]) {
-        currentTierDesc = ` [5分基准: ${goal.scoreDescriptions[5]}]`;
-      } else if (goal.scoreDescriptions[3]) {
-        currentTierDesc = ` [3分起步: ${goal.scoreDescriptions[3]}]`;
-      }
+      } else {
+        if (score >= 6.5 && goal.scoreDescriptions[7]) {
+          currentTierDesc = ` [7分目标: ${goal.scoreDescriptions[7]}]`;
+        } else if (score >= 4 && goal.scoreDescriptions[5]) {
+          currentTierDesc = ` [5分基准: ${goal.scoreDescriptions[5]}]`;
+        } else if (goal.scoreDescriptions[3]) {
+          currentTierDesc = ` [3分起步: ${goal.scoreDescriptions[3]}]`;
+        }
 
-      if (goal.scoreDescriptions[10]) {
-        tenGoalDesc = ` [心中10分理想态: ${goal.scoreDescriptions[10]}]`;
+        if (goal.scoreDescriptions[10]) {
+          tenGoalDesc = ` [心中10分理想态: ${goal.scoreDescriptions[10]}]`;
+        }
       }
     }
 
@@ -239,6 +244,8 @@ export async function streamAiCoachAnalysis(
     role: playerProfile?.role ?? '',
     chapterId: currentChapter?.id ?? '',
     comparisonId: comparisonAssessment?.id ?? '',
+    activeMicroPacts: activeMicroPacts ?? [],
+    recentFieldPulses: recentFieldPulses ?? [],
     providerId: userSettings.providerId,
     model: userSettings.model,
     systemPrompt,
@@ -252,10 +259,21 @@ export async function streamAiCoachAnalysis(
     if (cached && cached.status === 'completed' && cached.content) {
       const parsed = parseAiCoachOutput(cached.content);
       onChunk?.(cached.content, cached.content);
+      const cachedUpdatedAssessment: AssessmentRecord = {
+        ...assessment,
+        aiVerdict: parsed.verdict || assessment.aiVerdict,
+        aiAnalysisSummary: parsed.summary || assessment.aiAnalysisSummary,
+        aiAnalysisContent: cached.content,
+        aiAnalysisGeneratedAt: cached.createdAt,
+        ...(parsed.socraticQuestion
+          ? { socraticQuestion: parsed.socraticQuestion }
+          : {}),
+      };
       return {
         report: cached,
         parsed,
         fromCache: true,
+        updatedAssessment: cachedUpdatedAssessment,
       };
     }
   }
@@ -454,9 +472,13 @@ export async function streamAiCoachAnalysis(
     report: reportRecord,
     parsed,
     fromCache: false,
+    updatedAssessment,
   };
 }
 
+/**
+ * 请求教练针对玩家自省回复的单轮温暖回响（支持 SSE 流式增量回调，并平滑兼容非流式 JSON 响应）
+ */
 export async function requestSocraticFollowUp(options: {
   assessment: AssessmentRecord;
   question: string;
@@ -464,8 +486,10 @@ export async function requestSocraticFollowUp(options: {
   playerProfile?: PlayerProfile;
   userSettings: AiUserSettings;
   signal?: AbortSignal;
+  onChunk?: (accumulatedText: string) => void;
 }): Promise<string> {
-  const { question, playerReply, playerProfile, userSettings, signal } = options;
+  const { question, playerReply, playerProfile, userSettings, signal, onChunk } =
+    options;
 
   let effectiveApiKey = '';
   if (userSettings.providerId === 'glmFree') {
@@ -474,7 +498,10 @@ export async function requestSocraticFollowUp(options: {
       throw new Error('未检测到内置免费通道密钥');
     }
   } else {
-    effectiveApiKey = userSettings.customApiKeys?.[userSettings.providerId] || userSettings.apiKey || '';
+    effectiveApiKey =
+      userSettings.customApiKeys?.[userSettings.providerId] ||
+      userSettings.apiKey ||
+      '';
     if (!effectiveApiKey.trim()) {
       throw new Error(`未配置「${userSettings.providerId}」的 API Key`);
     }
@@ -500,7 +527,7 @@ export async function requestSocraticFollowUp(options: {
     ],
     temperature: userSettings.temperature,
     max_tokens: 200,
-    stream: false,
+    stream: true,
   };
 
   const headers: Record<string, string> = {
@@ -517,14 +544,103 @@ export async function requestSocraticFollowUp(options: {
 
   if (!response.ok) {
     const errBody = await response.text().catch(() => '');
-    throw new Error(`AI 服务请求失败 (HTTP ${response.status}): ${errBody || '无详细错误'}`);
+    throw new Error(
+      `AI 服务请求失败 (HTTP ${response.status}): ${errBody || '无详细错误'}`,
+    );
   }
 
-  const json = await response.json();
-  const replyContent = json.choices?.[0]?.message?.content;
-  if (!replyContent || typeof replyContent !== 'string') {
-    throw new Error('未能正确解析大模型的回响响应');
+  const contentType = (response.headers?.get?.('content-type') ?? '').toLowerCase();
+
+  // 若服务端未开启流式而直接返回 JSON 载荷，优雅回退至标准 JSON 解析
+  if (contentType.includes('application/json') || !response.body?.getReader) {
+    const json = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const replyContent = json.choices?.[0]?.message?.content;
+    if (!replyContent || typeof replyContent !== 'string') {
+      throw new Error('未能正确解析大模型的回响响应');
+    }
+    const cleanText = replyContent.trim();
+    onChunk?.(cleanText);
+    return cleanText;
   }
 
-  return replyContent.trim();
+  // 解析 SSE 流式响应，同时兼容无 content-type 却返回纯 JSON 的网关实现
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let rawFallback = '';
+  let accumulated = '';
+  let sawSseEvent = false;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      const chunkText = decoder.decode(value, { stream: true });
+      rawFallback += chunkText;
+      buffer += chunkText;
+
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(':')) {
+          continue;
+        }
+        if (trimmed.startsWith('data:')) {
+          sawSseEvent = true;
+          const dataStr = trimmed.slice(5).trim();
+          if (dataStr === '[DONE]') {
+            continue;
+          }
+          try {
+            const json = JSON.parse(dataStr) as {
+              choices?: Array<{
+                delta?: { content?: string };
+                message?: { content?: string };
+              }>;
+            };
+            const deltaContent =
+              json.choices?.[0]?.delta?.content ??
+              json.choices?.[0]?.message?.content;
+            if (deltaContent && typeof deltaContent === 'string') {
+              accumulated += deltaContent;
+              onChunk?.(accumulated);
+            }
+          } catch {
+            // 忽略半截 JSON 分片
+          }
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (accumulated.trim()) {
+    return accumulated.trim();
+  }
+
+  // 未收到 SSE 帧时尝试将完整响应体按标准 JSON 回退解析
+  if (!sawSseEvent && rawFallback.trim()) {
+    try {
+      const json = JSON.parse(rawFallback) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const replyContent = json.choices?.[0]?.message?.content;
+      if (replyContent && typeof replyContent === 'string') {
+        const cleanText = replyContent.trim();
+        onChunk?.(cleanText);
+        return cleanText;
+      }
+    } catch {
+      // 交由下方统一报错处理
+    }
+  }
+
+  throw new Error('未能正确解析大模型的回响响应');
 }

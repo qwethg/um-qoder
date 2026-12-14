@@ -10,6 +10,7 @@ import type {
   RadarThemeConfig,
   ScoreScaleMode,
   ShareCardRenderOptions,
+  ShareCardTemplate,
 } from '../types/domain';
 import { calculateAssessmentMetrics } from '../lib/metrics';
 import {
@@ -113,13 +114,72 @@ async function waitForFontsReady(editorialSampleText?: string): Promise<void> {
   }
 }
 
-/** 安全加载本地头像 Base64 DataURL 图像（失败或超时自动返回 null 回退矢量徽章） */
+/**
+ * 三层离屏缓存池：
+ * 1. Layer 0 静态模板底图缓存（obsidian-pro / editorial-paper / growth-overlay，上限 3 项）
+ * 2. 头像 Image 解码缓存（按 Base64 DataURL 键控，上限 8 项，避免打字重复解码图片）
+ * 3. Layer 1 雷达图离屏渲染缓存（按得分/主题/风格/语言键控，上限 6 项，改昵称/判词 1 次 drawImage 复用）
+ */
+const MAX_AVATAR_CACHE = 8;
+const MAX_WHEEL_CACHE = 6;
+const backdropLayerCache = new Map<ShareCardTemplate, HTMLCanvasElement>();
+const avatarImageCache = new Map<string, HTMLImageElement>();
+const wheelLayerCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * 安全创建离屏 Canvas 2D 上下文（jsdom 等无真实 Canvas 后端环境自动跳过并优雅降级，避免无头测试输出未实现告警）
+ */
+function createOffscreenCanvas(
+  width: number,
+  height: number,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) {
+    return null;
+  }
+  try {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = width;
+    offscreen.height = height;
+    const offCtx = offscreen.getContext('2d');
+    if (!offCtx) {
+      return null;
+    }
+    return { canvas: offscreen, ctx: offCtx };
+  } catch {
+    return null;
+  }
+}
+
+/** 写入有界 LRU Map（超出容量时淘汰最早键） */
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+/** 安全加载本地头像 Base64 DataURL 图像（命中解码缓存 O(1) 返回，失败或超时回退矢量徽章） */
 async function loadOptionalImage(
   dataUrl: string | undefined,
 ): Promise<HTMLImageElement | null> {
-  if (!dataUrl || !dataUrl.trim() || typeof Image === 'undefined') {
+  const cleanUrl = dataUrl?.trim();
+  if (!cleanUrl || typeof Image === 'undefined') {
     return null;
   }
+
+  const cached = avatarImageCache.get(cleanUrl);
+  if (cached) {
+    return cached;
+  }
+
   return new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
     const timer = setTimeout(() => {
@@ -128,13 +188,14 @@ async function loadOptionalImage(
 
     img.onload = () => {
       clearTimeout(timer);
+      setBoundedMap(avatarImageCache, cleanUrl, img, MAX_AVATAR_CACHE);
       resolve(img);
     };
     img.onerror = () => {
       clearTimeout(timer);
       resolve(null);
     };
-    img.src = dataUrl;
+    img.src = cleanUrl;
   });
 }
 
@@ -365,7 +426,10 @@ function drawCircularAvatar(
   ctx.restore();
 }
 
-/** 绘制右上角精密正六边形蜂巢微网格肌理（Obsidian Pro 专属） */
+/**
+ * 绘制右上角精密正六边形蜂巢微网格肌理（Obsidian Pro 专属）
+ * 按衰减透明度量化为 4 个批处理桶，将 154 次独立 beginPath+stroke 收敛为 4 次批量描边
+ */
 function drawHexagonHoneycombMesh(
   ctx: CanvasRenderingContext2D,
   originX: number,
@@ -377,6 +441,8 @@ function drawHexagonHoneycombMesh(
   ctx.save();
   const dx = hexRadius * 1.5;
   const dy = hexRadius * Math.sqrt(3);
+  const bucketAlphas = [0.028, 0.048, 0.072, 0.092] as const;
+  const buckets: Array<Array<{ cx: number; cy: number }>> = [[], [], [], []];
 
   for (let col = 0; col < cols; col += 1) {
     for (let row = 0; row < rows; row += 1) {
@@ -388,12 +454,24 @@ function drawHexagonHoneycombMesh(
       if (alpha <= 0.015) {
         continue;
       }
+      const bucketIdx = Math.min(3, Math.floor(((alpha - 0.015) / 0.08) * 4));
+      buckets[bucketIdx]!.push({ cx, cy });
+    }
+  }
 
-      ctx.beginPath();
+  ctx.lineWidth = 1;
+  for (let b = 0; b < buckets.length; b += 1) {
+    const cells = buckets[b]!;
+    if (cells.length === 0) {
+      continue;
+    }
+    ctx.beginPath();
+    for (let c = 0; c < cells.length; c += 1) {
+      const cell = cells[c]!;
       for (let v = 0; v < 6; v += 1) {
         const angle = (v * Math.PI) / 3;
-        const px = cx + (hexRadius - 2) * Math.cos(angle);
-        const py = cy + (hexRadius - 2) * Math.sin(angle);
+        const px = cell.cx + (hexRadius - 2) * Math.cos(angle);
+        const py = cell.cy + (hexRadius - 2) * Math.sin(angle);
         if (v === 0) {
           ctx.moveTo(px, py);
         } else {
@@ -401,12 +479,118 @@ function drawHexagonHoneycombMesh(
         }
       }
       ctx.closePath();
-      ctx.strokeStyle = `rgba(88, 184, 172, ${alpha.toFixed(3)})`;
-      ctx.lineWidth = 1;
-      ctx.stroke();
     }
+    ctx.strokeStyle = `rgba(88, 184, 172, ${bucketAlphas[b]!.toFixed(3)})`;
+    ctx.stroke();
   }
   ctx.restore();
+}
+
+/**
+ * 绘制指定海报模板的静态 Layer 0 底图内容（供离屏缓存或无离屏回退直绘复用）
+ */
+function paintTemplateStaticBackdrop(
+  ctx: CanvasRenderingContext2D,
+  template: ShareCardTemplate,
+): void {
+  if (template === 'editorial-paper') {
+    // 宣纸暖白底色（#F8F6F1）+ 单路径批量绘制全部 78 条水平织纹 + 双层典藏杂志画框
+    ctx.fillStyle = '#F8F6F1';
+    ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(23, 24, 26, 0.018)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let y = 48; y < SHARE_CARD_HEIGHT - 48; y += 18) {
+      ctx.moveTo(40, y);
+      ctx.lineTo(SHARE_CARD_WIDTH - 40, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(23, 24, 26, 0.24)';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(38, 38, SHARE_CARD_WIDTH - 76, SHARE_CARD_HEIGHT - 76);
+
+    ctx.strokeStyle = 'rgba(23, 24, 26, 0.09)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(48, 48, SHARE_CARD_WIDTH - 96, SHARE_CARD_HEIGHT - 96);
+    return;
+  }
+
+  if (template === 'growth-overlay') {
+    // 夜芒石板深蓝灰底色（#0B0F17 -> #131B2B）+ 外围边框
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, SHARE_CARD_HEIGHT);
+    bgGrad.addColorStop(0, '#0B0F17');
+    bgGrad.addColorStop(1, '#131B2B');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
+
+    traceRoundedRect(
+      ctx,
+      34,
+      34,
+      SHARE_CARD_WIDTH - 68,
+      SHARE_CARD_HEIGHT - 68,
+      26,
+    );
+    ctx.strokeStyle = 'rgba(237, 241, 247, 0.12)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    return;
+  }
+
+  // 默认 obsidian-pro：深海黑曜渐变背景 + 批量六边形微网格 + 外围精密细线金属暗框
+  const bgGrad = ctx.createLinearGradient(
+    0,
+    0,
+    SHARE_CARD_WIDTH * 0.4,
+    SHARE_CARD_HEIGHT,
+  );
+  bgGrad.addColorStop(0, '#060911');
+  bgGrad.addColorStop(0.55, '#0A101D');
+  bgGrad.addColorStop(1, '#0D1628');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
+
+  drawHexagonHoneycombMesh(ctx, 520, -20, 14, 11, 30);
+
+  traceRoundedRect(
+    ctx,
+    32,
+    32,
+    SHARE_CARD_WIDTH - 64,
+    SHARE_CARD_HEIGHT - 64,
+    28,
+  );
+  ctx.strokeStyle = 'rgba(237, 241, 247, 0.11)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+/**
+ * Layer 0 静态底图合成：支持离屏缓存时仅执行 1 次 drawImage，无离屏上下文时直绘目标画布
+ */
+function drawCachedTemplateBackdrop(
+  ctx: CanvasRenderingContext2D,
+  template: ShareCardTemplate,
+): void {
+  const cached = backdropLayerCache.get(template);
+  if (cached) {
+    ctx.drawImage(cached, 0, 0);
+    return;
+  }
+
+  const offscreen = createOffscreenCanvas(SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
+  if (offscreen) {
+    paintTemplateStaticBackdrop(offscreen.ctx, template);
+    backdropLayerCache.set(template, offscreen.canvas);
+    ctx.drawImage(offscreen.canvas, 0, 0);
+    return;
+  }
+
+  paintTemplateStaticBackdrop(ctx, template);
 }
 
 /** Canvas 正十二边形飞盘之轮共享绘制参数 */
@@ -477,38 +661,62 @@ function drawWheelOnCanvas(
   }
   ctx.restore();
 
-  // 2. 绘制 10 层同心正十二边形直线弦网格与 12 条辐射轴线
+  // 2. 批量绘制 10 层同心正十二边形直线弦网格（8 条次级环合并为单次描边）与 12 条辐射轴线（单次描边）
   ctx.save();
+  const minorStroke = isDark
+    ? 'rgba(237, 241, 247, 0.085)'
+    : 'rgba(23, 24, 26, 0.08)';
+  const majorStroke = isDark
+    ? 'rgba(237, 241, 247, 0.24)'
+    : 'rgba(23, 24, 26, 0.20)';
+
+  // 批量描边 8 条次级正十二边形环
+  ctx.beginPath();
   for (const ring of rings) {
-    const isMajor = ring.step === 5 || ring.step === 10;
-    tracePolygon(ctx, ring.points);
-    ctx.strokeStyle = isMajor
-      ? isDark
-        ? 'rgba(237, 241, 247, 0.24)'
-        : 'rgba(23, 24, 26, 0.20)'
-      : isDark
-        ? 'rgba(237, 241, 247, 0.085)'
-        : 'rgba(23, 24, 26, 0.08)';
-    ctx.lineWidth = ring.step === 10 ? 2.0 : ring.step === 5 ? 1.5 : 1.0;
-    if (ring.step === 5) {
-      ctx.setLineDash([6, 5]);
-    } else {
-      ctx.setLineDash([]);
+    if (ring.step === 5 || ring.step === 10) {
+      continue;
     }
+    const pts = ring.points;
+    const first = pts[0];
+    if (!first) {
+      continue;
+    }
+    ctx.moveTo(first.x, first.y);
+    for (let i = 1; i < pts.length; i += 1) {
+      const pt = pts[i]!;
+      ctx.lineTo(pt.x, pt.y);
+    }
+    ctx.closePath();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = minorStroke;
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
+
+  // 独立描边 5 分虚线中环与 10 分外缘主环
+  for (const ring of rings) {
+    if (ring.step !== 5 && ring.step !== 10) {
+      continue;
+    }
+    tracePolygon(ctx, ring.points);
+    ctx.strokeStyle = majorStroke;
+    ctx.lineWidth = ring.step === 10 ? 2.0 : 1.5;
+    ctx.setLineDash(ring.step === 5 ? [6, 5] : []);
     ctx.stroke();
   }
   ctx.setLineDash([]);
 
+  // 单路径批量描边全部 12 条辐射轴线
+  ctx.beginPath();
   for (const pt of outerRingPts) {
-    ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(pt.x, pt.y);
-    ctx.strokeStyle = isDark
-      ? 'rgba(237, 241, 247, 0.10)'
-      : 'rgba(23, 24, 26, 0.085)';
-    ctx.lineWidth = 1.0;
-    ctx.stroke();
   }
+  ctx.strokeStyle = isDark
+    ? 'rgba(237, 241, 247, 0.10)'
+    : 'rgba(23, 24, 26, 0.085)';
+  ctx.lineWidth = 1.0;
+  ctx.stroke();
   ctx.restore();
 
   // 3. 绘制可选历史对比评估灰阶虚线轮廓层
@@ -574,11 +782,10 @@ function drawWheelOnCanvas(
 
       trapezoids.forEach((trap, trapIdx) => {
         const stop = palette[trap.step - 1] ?? palette[9];
-        ctx.save();
+        // 直接填充梯形，省去每片约 120 次冗余 ctx.save()/ctx.restore() 状态栈开销
         tracePolygon(ctx, trap.vertices);
         ctx.fillStyle = stop ? stop.rgba : baseHex;
         ctx.fill();
-        ctx.restore();
 
         // 最外阶直线弦叠加高亮微光锋线
         if (trapIdx === trapezoids.length - 1) {
@@ -757,6 +964,55 @@ function drawWheelOnCanvas(
   ctx.restore();
 }
 
+/** 生成 Layer 1 雷达图离屏缓存的确定性指纹键 */
+function buildWheelLayerCacheKey(params: CanvasWheelDrawParams): string {
+  const scoreList = params.abilities
+    .map((ab) => normalizeSingleScore(params.scores[ab.id]))
+    .join(',');
+  const compList = params.comparisonScores
+    ? params.abilities
+        .map((ab) => normalizeSingleScore(params.comparisonScores![ab.id]))
+        .join(',')
+    : 'none';
+  const focusKey = (params.microFocusIds ?? []).join(',');
+  const themeKey = `${params.theme.athleticismColor}|${params.theme.awarenessColor}|${params.theme.techniqueColor}|${params.theme.mindColor}`;
+  return `${params.maxR}|${params.styleMode}|${params.isDark ? 1 : 0}|${params.language}|${params.showInnerHighScores ? 1 : 0}|${themeKey}|${scoreList}|${compList}|${focusKey}`;
+}
+
+/**
+ * Layer 1 飞盘之轮离屏合成：当仅修改昵称、背号、队名、判词或分制时命中缓存，
+ * 仅执行 1 次 drawImage 即可合成整个 120 阶梯花瓣雷达图。
+ */
+function drawWheelWithCache(
+  ctx: CanvasRenderingContext2D,
+  params: CanvasWheelDrawParams,
+): void {
+  const cacheKey = buildWheelLayerCacheKey(params);
+  const boxH = Math.ceil(params.maxR * 2.9);
+  const halfH = Math.floor(boxH / 2);
+  const drawY = Math.round(params.cy - halfH);
+
+  const cached = wheelLayerCache.get(cacheKey);
+  if (cached) {
+    ctx.drawImage(cached, 0, drawY);
+    return;
+  }
+
+  const offscreen = createOffscreenCanvas(SHARE_CARD_WIDTH, boxH);
+  if (offscreen) {
+    drawWheelOnCanvas(offscreen.ctx, {
+      ...params,
+      cy: halfH,
+    });
+    setBoundedMap(wheelLayerCache, cacheKey, offscreen.canvas, MAX_WHEEL_CACHE);
+    ctx.drawImage(offscreen.canvas, 0, drawY);
+    return;
+  }
+
+  // 无离屏画布环境（如 jsdom 桩测试）直接绘制到主画布
+  drawWheelOnCanvas(ctx, params);
+}
+
 /** 格式化主评分与四维评分数值文本（兼容 sync-100、ovr-100 与 classic-10） */
 function formatPrimaryRating(
   metrics: AssessmentMetrics,
@@ -818,21 +1074,8 @@ function renderObsidianProTemplate(
   const roleText = profile.role ? profile.role.toUpperCase() : 'ULTIMATE';
   const jersey = profile.jerseyNumber.trim();
 
-  // 1. 深海黑曜渐变背景（#060911 -> #0D1628）+ 右上角六边形微网格
-  const bgGrad = ctx.createLinearGradient(0, 0, SHARE_CARD_WIDTH * 0.4, SHARE_CARD_HEIGHT);
-  bgGrad.addColorStop(0, '#060911');
-  bgGrad.addColorStop(0.55, '#0A101D');
-  bgGrad.addColorStop(1, '#0D1628');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
-
-  drawHexagonHoneycombMesh(ctx, 520, -20, 14, 11, 30);
-
-  // 外围精密细线金属暗框
-  traceRoundedRect(ctx, 32, 32, SHARE_CARD_WIDTH - 64, SHARE_CARD_HEIGHT - 64, 28);
-  ctx.strokeStyle = 'rgba(237, 241, 247, 0.11)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+  // 1. Layer 0 静态深海黑曜渐变背景 + 六边形蜂巢微网格 + 外围金属暗框
+  drawCachedTemplateBackdrop(ctx, 'obsidian-pro');
 
   // 2. 顶部左区：圆形金属边头像 + 昵称 + 队名与角色胶囊
   const avatarX = 132;
@@ -983,8 +1226,8 @@ function renderObsidianProTemplate(
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // 4. 中央正十二边形 10 阶飞盘之轮（含 >=5.0 内嵌分值与外圈 12 标签）
-  drawWheelOnCanvas(ctx, {
+  // 4. 中央正十二边形 10 阶飞盘之轮（优先命中 Layer 1 离屏雷达缓存）
+  drawWheelWithCache(ctx, {
     cx: SHARE_CARD_WIDTH / 2,
     cy: 626,
     maxR: 256,
@@ -1141,29 +1384,8 @@ function renderEditorialPaperTemplate(
   const roleText = profile.role ? profile.role.toUpperCase() : 'PLAYER';
   const jersey = profile.jerseyNumber.trim();
 
-  // 1. 宣纸暖白底色（#F8F6F1）与双层典藏杂志画框
-  ctx.fillStyle = '#F8F6F1';
-  ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
-
-  // 纸本极细水平织纹肌理
-  ctx.save();
-  ctx.strokeStyle = 'rgba(23, 24, 26, 0.018)';
-  ctx.lineWidth = 1;
-  for (let y = 48; y < SHARE_CARD_HEIGHT - 48; y += 18) {
-    ctx.beginPath();
-    ctx.moveTo(40, y);
-    ctx.lineTo(SHARE_CARD_WIDTH - 40, y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  ctx.strokeStyle = 'rgba(23, 24, 26, 0.24)';
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(38, 38, SHARE_CARD_WIDTH - 76, SHARE_CARD_HEIGHT - 76);
-
-  ctx.strokeStyle = 'rgba(23, 24, 26, 0.09)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(48, 48, SHARE_CARD_WIDTH - 96, SHARE_CARD_HEIGHT - 96);
+  // 1. Layer 0 宣纸暖白底色 + 批量水平织纹 + 双层典藏杂志画框
+  drawCachedTemplateBackdrop(ctx, 'editorial-paper');
 
   // 2. 杂志刊头 Masthead（期号、日期、玩家署名与圆融度 Balance %）
   ctx.save();
@@ -1282,8 +1504,8 @@ function renderEditorialPaperTemplate(
   ctx.stroke();
   ctx.restore();
 
-  // 3. 中央浅色宣纸态 10 阶正十二边形飞盘之轮
-  drawWheelOnCanvas(ctx, {
+  // 3. 中央浅色宣纸态 10 阶正十二边形飞盘之轮（优先命中 Layer 1 离屏缓存）
+  drawWheelWithCache(ctx, {
     cx: SHARE_CARD_WIDTH / 2,
     cy: 616,
     maxR: 252,
@@ -1441,17 +1663,8 @@ function renderGrowthOverlayTemplate(
     profile.nickname.trim() ||
     (language === 'zh' ? '飞盘玩家' : 'Ultimate Player');
 
-  // 1. 夜芒石板深蓝灰底色（#0B0F17 -> #131B2B）
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, SHARE_CARD_HEIGHT);
-  bgGrad.addColorStop(0, '#0B0F17');
-  bgGrad.addColorStop(1, '#131B2B');
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, SHARE_CARD_WIDTH, SHARE_CARD_HEIGHT);
-
-  traceRoundedRect(ctx, 34, 34, SHARE_CARD_WIDTH - 68, SHARE_CARD_HEIGHT - 68, 26);
-  ctx.strokeStyle = 'rgba(237, 241, 247, 0.12)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+  // 1. Layer 0 夜芒石板深蓝灰底色与外框
+  drawCachedTemplateBackdrop(ctx, 'growth-overlay');
 
   // 2. 顶部跨度标题与净增减徽章区
   const currentDateStr = formatPosterDate(options.assessment.createdAt);
@@ -1601,8 +1814,8 @@ function renderGrowthOverlayTemplate(
   );
   ctx.restore();
 
-  // 3. 中央双轮叠影对比图（历史灰阶虚线轮廓 + 当前彩色阶梯花瓣）
-  drawWheelOnCanvas(ctx, {
+  // 3. 中央双轮叠影对比图（优先命中 Layer 1 离屏缓存）
+  drawWheelWithCache(ctx, {
     cx: SHARE_CARD_WIDTH / 2,
     cy: 616,
     maxR: 246,
@@ -1773,8 +1986,13 @@ export async function renderShareCardToCanvas(
   canvas: HTMLCanvasElement,
   options: ShareCardRenderOptions,
 ): Promise<void> {
-  canvas.width = SHARE_CARD_WIDTH;
-  canvas.height = SHARE_CARD_HEIGHT;
+  // 仅在物理尺寸不一致时重新分配画布缓冲区，避免每次预览重绘触发 6.22 MB GPU 纹理重建
+  if (canvas.width !== SHARE_CARD_WIDTH) {
+    canvas.width = SHARE_CARD_WIDTH;
+  }
+  if (canvas.height !== SHARE_CARD_HEIGHT) {
+    canvas.height = SHARE_CARD_HEIGHT;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -1832,15 +2050,26 @@ function dataUrlToBlob(dataUrl: string): Blob {
 
 /**
  * 离屏渲染并导出 1080 × 1440 超清 PNG Blob
+ * 若调用方传入已渲染最新画面的 sourceCanvas，则直接编码导出，跳过重复 1080×1440 重绘
  */
 export async function exportShareCardBlob(
   options: ShareCardRenderOptions,
+  sourceCanvas?: HTMLCanvasElement | null,
 ): Promise<Blob> {
-  if (typeof document === 'undefined') {
-    throw new Error('需要在浏览器 DOM 环境中导出海报图片');
+  let canvas: HTMLCanvasElement;
+  if (
+    sourceCanvas &&
+    sourceCanvas.width === SHARE_CARD_WIDTH &&
+    sourceCanvas.height === SHARE_CARD_HEIGHT
+  ) {
+    canvas = sourceCanvas;
+  } else {
+    if (typeof document === 'undefined') {
+      throw new Error('需要在浏览器 DOM 环境中导出海报图片');
+    }
+    canvas = document.createElement('canvas');
+    await renderShareCardToCanvas(canvas, options);
   }
-  const canvas = document.createElement('canvas');
-  await renderShareCardToCanvas(canvas, options);
 
   return new Promise<Blob>((resolve, reject) => {
     if (typeof canvas.toBlob === 'function') {
@@ -1886,13 +2115,14 @@ function buildDefaultCardFilename(options: ShareCardRenderOptions): string {
 }
 
 /**
- * 一键渲染并触发浏览器下载 1080 × 1440 超清 PNG 球员卡
+ * 一键渲染并触发浏览器下载 1080 × 1440 超清 PNG 球员卡（支持复用已渲染预览画布零重绘直出）
  */
 export async function downloadShareCardPng(
   options: ShareCardRenderOptions,
   filename?: string,
+  sourceCanvas?: HTMLCanvasElement | null,
 ): Promise<void> {
-  const blob = await exportShareCardBlob(options);
+  const blob = await exportShareCardBlob(options, sourceCanvas);
   const resolvedName = filename?.trim() || buildDefaultCardFilename(options);
   const objectUrl = URL.createObjectURL(blob);
 
@@ -1912,11 +2142,12 @@ export async function downloadShareCardPng(
 }
 
 /**
- * 调用系统级 Web Share API 分享球员卡 PNG 文件
+ * 调用系统级 Web Share API 分享球员卡 PNG 文件（支持复用已渲染预览画布零重绘直出）
  * 返回 true 表示分享成功完成，返回 false 表示当前环境不支持文件级系统分享或用户主动取消
  */
 export async function shareCardViaSystem(
   options: ShareCardRenderOptions,
+  sourceCanvas?: HTMLCanvasElement | null,
 ): Promise<boolean> {
   if (
     typeof navigator === 'undefined' ||
@@ -1926,7 +2157,7 @@ export async function shareCardViaSystem(
     return false;
   }
 
-  const blob = await exportShareCardBlob(options);
+  const blob = await exportShareCardBlob(options, sourceCanvas);
   const filename = buildDefaultCardFilename(options);
   const file = new File([blob], filename, { type: 'image/png' });
 

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
 import {
   Check,
   ChevronDown,
@@ -14,15 +13,44 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { AbilityId, AssessmentRecord, MicroPact } from '../../types/domain';
+import type {
+  AbilityId,
+  AssessmentRecord,
+  MicroPact,
+  ParsedAiCoachOutput,
+} from '../../types/domain';
 import { ABILITIES, ABILITY_MAP } from '../../constants/abilities';
 import { createTranslator } from '../../constants/i18n';
 import { useApp } from '../../context/AppContext';
 import { parseAiCoachOutput } from '../../lib/aiParser';
+import { IncrementalMarkdown } from '../../lib/lightMarkdown';
 import {
   requestSocraticFollowUp,
   streamAiCoachAnalysis,
 } from '../../services/aiCoachService';
+
+/**
+ * 流式阶段极轻量首行判词探测（仅在首行换行到达后截取第一行，避免流式期间反复执行完整正则解析）
+ */
+function extractStreamingFirstLineVerdict(markdown: string): string {
+  const newlineIdx = markdown.indexOf('\n');
+  if (newlineIdx === -1) {
+    return '';
+  }
+  const firstLine = markdown.slice(0, newlineIdx).trim();
+  const match =
+    /^(?:>\s*)?(?:\*\*)?(?:【判词】|判词)[：:]\s*(.+?)(?:\*\*)?$/.exec(
+      firstLine,
+    );
+  if (!match?.[1]) {
+    return '';
+  }
+  return match[1]
+    .trim()
+    .replace(/^[“"「『《]+|[”"」』》]+$/g, '')
+    .trim()
+    .slice(0, 35);
+}
 
 export interface AiCoachPanelProps {
   /** 当前评估记录 */
@@ -57,7 +85,7 @@ export function AiCoachPanel({
     saveMicroPacts,
     updateAssessmentVerdict,
     saveAssessmentReflection,
-    reloadAllData,
+    patchAssessmentRecord,
     navigate,
   } = useApp();
 
@@ -92,6 +120,11 @@ export function AiCoachPanel({
 
   const abortRef = useRef<AbortController | null>(null);
   const followUpAbortRef = useRef<AbortController | null>(null);
+  // 帧级节流缓冲：将高频 SSE token 合并为每帧至多一次 React 状态提交
+  const pendingStreamTextRef = useRef<string | null>(null);
+  const streamRafIdRef = useRef<number>(0);
+  const pendingFollowUpTextRef = useRef<string | null>(null);
+  const followUpRafIdRef = useRef<number>(0);
 
   // 当外部切换评估记录时同步全部本地草稿状态
   useEffect(() => {
@@ -113,19 +146,36 @@ export function AiCoachPanel({
     assessment.coachFollowUp,
   ]);
 
-  // 组件卸载时清理进行中的流式或追问请求
+  // 组件卸载时清理进行中的流式请求与挂起的帧回调
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       followUpAbortRef.current?.abort();
+      if (streamRafIdRef.current !== 0 && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = 0;
+      }
+      if (followUpRafIdRef.current !== 0 && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(followUpRafIdRef.current);
+        followUpRafIdRef.current = 0;
+      }
     };
   }, []);
 
-  // 从当前完整或流式 Markdown 中提取结构化判词、灵魂一问与推荐微契约
-  const parsedOutput = useMemo(
-    () => parseAiCoachOutput(streamMarkdown),
-    [streamMarkdown],
-  );
+  // 流式输出期间延迟完整解析，仅做 O(1) 首行判词探测；流式完成后执行一次完整结构化解析
+  const parsedOutput = useMemo<ParsedAiCoachOutput>(() => {
+    if (isGenerating) {
+      return {
+        verdict: extractStreamingFirstLineVerdict(streamMarkdown),
+        summary: '',
+        suggestedMicroFocusIds: [],
+        socraticQuestion: '',
+        suggestedMicroPacts: [],
+        markdown: streamMarkdown,
+      };
+    }
+    return parseAiCoachOutput(streamMarkdown);
+  }, [isGenerating, streamMarkdown]);
 
   // 解析有效的苏格拉底灵魂一问（优先取当前 Markdown 解析结果，回退取已持久化字段）
   const effectiveSocraticQuestion = useMemo(() => {
@@ -186,6 +236,12 @@ export function AiCoachPanel({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    if (streamRafIdRef.current !== 0 && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = 0;
+    }
+    pendingStreamTextRef.current = null;
+
     setIsGenerating(true);
     setIsExpanded(true);
     setErrorMsg(null);
@@ -208,15 +264,39 @@ export function AiCoachPanel({
         forceRefresh,
         signal: controller.signal,
         onChunk: (accumulatedText) => {
-          setStreamMarkdown(accumulatedText);
+          pendingStreamTextRef.current = accumulatedText;
+          if (streamRafIdRef.current === 0) {
+            if (
+              typeof window !== 'undefined' &&
+              typeof window.requestAnimationFrame === 'function'
+            ) {
+              streamRafIdRef.current = window.requestAnimationFrame(() => {
+                streamRafIdRef.current = 0;
+                const latest = pendingStreamTextRef.current;
+                if (latest !== null) {
+                  setStreamMarkdown(latest);
+                }
+              });
+            } else {
+              setStreamMarkdown(accumulatedText);
+            }
+          }
         },
       });
+
+      // 流式结束后立即取消未执行帧回调并直刷完整终稿，避免尾部字符丢失
+      if (streamRafIdRef.current !== 0 && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(streamRafIdRef.current);
+        streamRafIdRef.current = 0;
+      }
+      pendingStreamTextRef.current = null;
 
       setStreamMarkdown(result.report.content);
       if (result.parsed.verdict) {
         setVerdictDraft(result.parsed.verdict);
       }
-      await reloadAllData();
+      // 仅对单条评估记录做内存级局部 patch，彻底消除全库重读开销
+      patchAssessmentRecord(result.updatedAssessment);
     } catch (err) {
       if (controller.signal.aborted) {
         return;
@@ -230,6 +310,10 @@ export function AiCoachPanel({
       setErrorMsg(errorObj.message || t('aiCoachError'));
     } finally {
       if (abortRef.current === controller) {
+        if (streamRafIdRef.current !== 0 && typeof window !== 'undefined') {
+          window.cancelAnimationFrame(streamRafIdRef.current);
+          streamRafIdRef.current = 0;
+        }
         setIsGenerating(false);
         abortRef.current = null;
       }
@@ -239,6 +323,14 @@ export function AiCoachPanel({
   const handleStopGeneration = (): void => {
     abortRef.current?.abort();
     abortRef.current = null;
+    if (streamRafIdRef.current !== 0 && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(streamRafIdRef.current);
+      streamRafIdRef.current = 0;
+    }
+    if (pendingStreamTextRef.current !== null) {
+      setStreamMarkdown(pendingStreamTextRef.current);
+      pendingStreamTextRef.current = null;
+    }
     setIsGenerating(false);
   };
 
@@ -266,6 +358,12 @@ export function AiCoachPanel({
     const controller = new AbortController();
     followUpAbortRef.current = controller;
 
+    if (followUpRafIdRef.current !== 0 && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(followUpRafIdRef.current);
+      followUpRafIdRef.current = 0;
+    }
+    pendingFollowUpTextRef.current = null;
+
     setIsFollowingUp(true);
     setFollowUpError(null);
 
@@ -283,7 +381,32 @@ export function AiCoachPanel({
         playerProfile,
         userSettings: aiSettings,
         signal: controller.signal,
+        onChunk: (accumulatedText) => {
+          pendingFollowUpTextRef.current = accumulatedText;
+          if (followUpRafIdRef.current === 0) {
+            if (
+              typeof window !== 'undefined' &&
+              typeof window.requestAnimationFrame === 'function'
+            ) {
+              followUpRafIdRef.current = window.requestAnimationFrame(() => {
+                followUpRafIdRef.current = 0;
+                const latest = pendingFollowUpTextRef.current;
+                if (latest !== null) {
+                  setLocalCoachFollowUp(latest);
+                }
+              });
+            } else {
+              setLocalCoachFollowUp(accumulatedText);
+            }
+          }
+        },
       });
+
+      if (followUpRafIdRef.current !== 0 && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(followUpRafIdRef.current);
+        followUpRafIdRef.current = 0;
+      }
+      pendingFollowUpTextRef.current = null;
 
       setLocalCoachFollowUp(followUpText);
       await saveAssessmentReflection(assessment.id, {
@@ -299,6 +422,10 @@ export function AiCoachPanel({
       setFollowUpError(errorObj.message || t('aiCoachError'));
     } finally {
       if (followUpAbortRef.current === controller) {
+        if (followUpRafIdRef.current !== 0 && typeof window !== 'undefined') {
+          window.cancelAnimationFrame(followUpRafIdRef.current);
+          followUpRafIdRef.current = 0;
+        }
         setIsFollowingUp(false);
         followUpAbortRef.current = null;
       }
@@ -609,13 +736,17 @@ export function AiCoachPanel({
 
       {isExpanded && streamMarkdown && (
         <div
-          className="rounded-xl border p-4 sm:p-5 text-sm leading-7 text-[var(--text-primary)] space-y-3 [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_li]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:italic [&_blockquote]:text-[var(--text-secondary)]"
+          className="rounded-xl border p-4 sm:p-5 text-sm leading-7 text-[var(--text-primary)] space-y-3"
           style={{
             backgroundColor: 'var(--bg-canvas)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <Markdown>{streamMarkdown}</Markdown>
+          <IncrementalMarkdown
+            content={streamMarkdown}
+            variant="coach"
+            className="space-y-3"
+          />
           {isGenerating && (
             <div className="flex items-center gap-2 pt-2 text-xs text-[var(--text-muted)]">
               <span

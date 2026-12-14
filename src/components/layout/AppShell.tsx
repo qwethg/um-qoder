@@ -12,7 +12,6 @@ import {
   Languages,
   ChevronRight,
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import type { AppRoute, AppShellProps } from '../../types/domain';
 
 /**
@@ -234,13 +233,9 @@ export const AppShell: FC<AppShellProps> = ({
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]/60'
                   }`}
                 >
-                  {/* Framer Motion 物理弹簧活跃指示器背景 */}
+                  {/* 硬件加速轻量活跃指示器背景 */}
                   {active && (
-                    <motion.div
-                      layoutId="desktop-sidebar-active-indicator"
-                      className="absolute inset-0 rounded-xl bg-[var(--brand-accent)]/10 border border-[var(--brand-accent)]/20"
-                      transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                    />
+                    <div className="uw-pop-in pointer-events-none absolute inset-0 rounded-xl bg-[var(--brand-accent)]/10 border border-[var(--brand-accent)]/20" />
                   )}
 
                   <Icon
@@ -278,11 +273,7 @@ export const AppShell: FC<AppShellProps> = ({
             }`}
           >
             {activeRoute === 'guide' && (
-              <motion.div
-                layoutId="desktop-sidebar-active-indicator"
-                className="absolute inset-0 rounded-xl bg-[var(--brand-accent)]/10 border border-[var(--brand-accent)]/20"
-                transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-              />
+              <div className="uw-pop-in pointer-events-none absolute inset-0 rounded-xl bg-[var(--brand-accent)]/10 border border-[var(--brand-accent)]/20" />
             )}
             <BookOpen
               className={`w-5 h-5 flex-shrink-0 transition-transform duration-200 group-hover:scale-110 ${
@@ -485,13 +476,9 @@ export const AppShell: FC<AppShellProps> = ({
                 active ? 'text-white font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              {/* 移动端胶囊弹簧活跃指示背景 */}
+              {/* 移动端胶囊活跃指示背景 */}
               {active && (
-                <motion.div
-                  layoutId="mobile-capsule-active-pill"
-                  className="absolute inset-0 rounded-xl bg-[var(--brand-accent)] shadow-sm"
-                  transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                />
+                <div className="uw-pop-in pointer-events-none absolute inset-0 rounded-xl bg-[var(--brand-accent)] shadow-sm" />
               )}
 
               <div className="relative z-10 flex flex-col items-center gap-0.5">

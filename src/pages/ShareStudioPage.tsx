@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -16,6 +17,7 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import type {
+  PlayerProfile,
   PlayerRole,
   RadarChartStyle,
   ScoreScaleMode,
@@ -192,6 +194,73 @@ export function ShareStudioPage() {
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // 记录预览画布最近一次完整绘制对应的参数指纹，导出时若匹配则直出零重绘
+  const renderedKeyRef = useRef<string>('');
+
+  // 本地名片草稿状态 + 300ms 防抖落盘，避免每次键入都触发 IndexedDB 写事务与全局状态广播
+  const [profileDraft, setProfileDraft] = useState<PlayerProfile>(
+    () => playerProfile,
+  );
+  const profileDraftRef = useRef<PlayerProfile>(playerProfile);
+  const dirtyProfileRef = useRef<boolean>(false);
+  const profileSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const updatePlayerProfileRef = useRef(updatePlayerProfile);
+  updatePlayerProfileRef.current = updatePlayerProfile;
+
+  // 外部名片同步（仅在无未落盘草稿时同步，防止覆盖用户正在输入的内容）
+  useEffect(() => {
+    if (!dirtyProfileRef.current) {
+      setProfileDraft(playerProfile);
+      profileDraftRef.current = playerProfile;
+    }
+  }, [playerProfile]);
+
+  const flushProfileDraft = useCallback((): void => {
+    if (profileSaveTimerRef.current !== null) {
+      clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = null;
+    }
+    if (!dirtyProfileRef.current) {
+      return;
+    }
+    dirtyProfileRef.current = false;
+    void updatePlayerProfileRef.current(profileDraftRef.current);
+  }, []);
+
+  const scheduleProfileDraftUpdate = useCallback(
+    (patch: Partial<PlayerProfile>): void => {
+      const next: PlayerProfile = { ...profileDraftRef.current, ...patch };
+      profileDraftRef.current = next;
+      dirtyProfileRef.current = true;
+      setProfileDraft(next);
+
+      if (profileSaveTimerRef.current !== null) {
+        clearTimeout(profileSaveTimerRef.current);
+      }
+      profileSaveTimerRef.current = setTimeout(() => {
+        profileSaveTimerRef.current = null;
+        if (dirtyProfileRef.current) {
+          dirtyProfileRef.current = false;
+          void updatePlayerProfileRef.current(profileDraftRef.current);
+        }
+      }, 300);
+    },
+    [],
+  );
+
+  // 组件卸载时立刻落盘尚未提交的名片草稿，并清理定时器
+  useEffect(() => {
+    return () => {
+      if (profileSaveTimerRef.current !== null) {
+        clearTimeout(profileSaveTimerRef.current);
+        profileSaveTimerRef.current = null;
+      }
+      if (dirtyProfileRef.current) {
+        dirtyProfileRef.current = false;
+        void updatePlayerProfileRef.current(profileDraftRef.current);
+      }
+    };
+  }, []);
 
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -204,7 +273,7 @@ export function ShareStudioPage() {
     }, 3200);
   };
 
-  // 组装传给 Canvas 2D 海报引擎的完整渲染配置
+  // 组装传给 Canvas 2D 海报引擎的完整渲染配置（直连本地 profileDraft，键入预览零延迟）
   const renderOptions = useMemo<ShareCardRenderOptions | null>(() => {
     if (!activeAssessment) {
       return null;
@@ -214,7 +283,7 @@ export function ShareStudioPage() {
       assessment: activeAssessment,
       comparisonAssessment:
         template === 'growth-overlay' ? comparisonAssessment : null,
-      playerProfile,
+      playerProfile: profileDraft,
       theme: previewTheme,
       styleMode,
       scoreScale,
@@ -227,7 +296,7 @@ export function ShareStudioPage() {
     activeAssessment,
     comparisonAssessment,
     lang,
-    playerProfile,
+    profileDraft,
     previewTheme,
     scoreScale,
     styleMode,
@@ -236,29 +305,81 @@ export function ShareStudioPage() {
     currentChapter,
   ]);
 
-  // 实时绘制 1080×1440 Canvas 海报预览
+  // 当前渲染配置指纹（用于安全判定预览 Canvas 是否已与最新状态严格一致）
+  const currentRenderKey = useMemo(() => {
+    if (!renderOptions) {
+      return '';
+    }
+    return JSON.stringify([
+      renderOptions.template,
+      renderOptions.assessment.id,
+      renderOptions.assessment.aiVerdict ?? '',
+      renderOptions.comparisonAssessment?.id ?? '',
+      renderOptions.playerProfile.nickname,
+      renderOptions.playerProfile.jerseyNumber,
+      renderOptions.playerProfile.teamName,
+      renderOptions.playerProfile.role,
+      renderOptions.playerProfile.avatarDataUrl ?? '',
+      renderOptions.theme.id,
+      renderOptions.theme.athleticismColor,
+      renderOptions.theme.awarenessColor,
+      renderOptions.theme.techniqueColor,
+      renderOptions.theme.mindColor,
+      renderOptions.styleMode,
+      renderOptions.scoreScale,
+      renderOptions.verdictText ?? '',
+      renderOptions.chapterBadgeText ?? '',
+      renderOptions.language,
+    ]);
+  }, [renderOptions]);
+
+  // 经 requestAnimationFrame 合并高频变化并绘制 1080×1440 Canvas 海报预览
   useEffect(() => {
     const canvas = previewCanvasRef.current;
     if (!canvas || !renderOptions) {
       return undefined;
     }
     let cancelled = false;
-    setIsRendering(true);
+    let rafId = 0;
 
-    void renderShareCardToCanvas(canvas, renderOptions)
-      .catch(() => {
-        // 忽略极端无头环境错误
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsRendering(false);
-        }
-      });
+    const runDraw = (): void => {
+      rafId = 0;
+      if (cancelled) {
+        return;
+      }
+      setIsRendering(true);
+      void renderShareCardToCanvas(canvas, renderOptions)
+        .then(() => {
+          if (!cancelled) {
+            renderedKeyRef.current = currentRenderKey;
+          }
+        })
+        .catch(() => {
+          // 忽略极端无头环境错误
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setIsRendering(false);
+          }
+        });
+    };
+
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      rafId = window.requestAnimationFrame(runDraw);
+    } else {
+      runDraw();
+    }
 
     return () => {
       cancelled = true;
+      if (rafId !== 0 && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+      }
     };
-  }, [renderOptions]);
+  }, [currentRenderKey, renderOptions]);
 
   // 本地头像上传与正方形裁切
   const handleAvatarFileChange = async (
@@ -270,10 +391,18 @@ export function ShareStudioPage() {
     }
     try {
       const dataUrl = await cropAndCompressAvatarFile(file);
-      await updatePlayerProfile({
-        ...playerProfile,
+      const nextProfile: PlayerProfile = {
+        ...profileDraftRef.current,
         avatarDataUrl: dataUrl,
-      });
+      };
+      if (profileSaveTimerRef.current !== null) {
+        clearTimeout(profileSaveTimerRef.current);
+        profileSaveTimerRef.current = null;
+      }
+      dirtyProfileRef.current = false;
+      profileDraftRef.current = nextProfile;
+      setProfileDraft(nextProfile);
+      await updatePlayerProfile(nextProfile);
       showToast(
         lang === 'zh'
           ? '头像已在本地完成居中裁切与更新'
@@ -294,9 +423,14 @@ export function ShareStudioPage() {
     if (!renderOptions || isExporting) {
       return;
     }
+    flushProfileDraft();
     setIsExporting(true);
     try {
-      await downloadShareCardPng(renderOptions);
+      const reusableCanvas =
+        renderedKeyRef.current === currentRenderKey
+          ? previewCanvasRef.current
+          : null;
+      await downloadShareCardPng(renderOptions, undefined, reusableCanvas);
       showToast(
         lang === 'zh'
           ? '1080×1440 超清 PNG 球员卡已开始下载'
@@ -315,9 +449,14 @@ export function ShareStudioPage() {
     if (!renderOptions || isExporting) {
       return;
     }
+    flushProfileDraft();
     setIsExporting(true);
     try {
-      const shared = await shareCardViaSystem(renderOptions);
+      const reusableCanvas =
+        renderedKeyRef.current === currentRenderKey
+          ? previewCanvasRef.current
+          : null;
+      const shared = await shareCardViaSystem(renderOptions, reusableCanvas);
       if (!shared) {
         showToast(
           lang === 'zh'
@@ -852,15 +991,17 @@ export function ShareStudioPage() {
                 type="button"
                 onClick={async () => {
                   if (activeAssessment) {
+                    flushProfileDraft();
+                    const activeProfile = profileDraftRef.current;
                     const capsule = encodeWheelCapsule({
-                      nickname: playerProfile.nickname || '神秘飞盘手',
-                      jerseyNumber: playerProfile.jerseyNumber || '',
-                      role: playerProfile.role || '',
+                      nickname: activeProfile.nickname || '神秘飞盘手',
+                      jerseyNumber: activeProfile.jerseyNumber || '',
+                      role: activeProfile.role || '',
                       scores: activeAssessment.scores,
                       activeMicroFocusIds: activeMicroFocusIds || [],
                       chapterNumber: activeAssessment.chapterNumber ?? currentChapter.chapterNumber
                     });
-                    const text = `🥏 ${playerProfile.nickname || '神秘飞盘手'} 的飞盘之轮\n${capsule}`;
+                    const text = `🥏 ${activeProfile.nickname || '神秘飞盘手'} 的飞盘之轮\n${capsule}`;
                     await navigator.clipboard.writeText(text);
                     showToast(lang === 'zh' ? '✅ 已复制轮子胶囊接龙文本' : '✅ Copied capsule text');
                   }
@@ -894,15 +1035,15 @@ export function ShareStudioPage() {
                   backgroundColor: 'var(--bg-subtle)',
                 }}
               >
-                {playerProfile.avatarDataUrl ? (
+                {profileDraft.avatarDataUrl ? (
                   <img
-                    src={playerProfile.avatarDataUrl}
+                    src={profileDraft.avatarDataUrl}
                     alt="Player avatar"
                     className="h-full w-full object-cover"
                   />
                 ) : (
                   <span className="text-lg font-bold text-[var(--brand-accent)]">
-                    {Array.from(playerProfile.nickname.trim())[0]?.toUpperCase() ??
+                    {Array.from(profileDraft.nickname.trim())[0]?.toUpperCase() ??
                       'U'}
                   </span>
                 )}
@@ -932,14 +1073,22 @@ export function ShareStudioPage() {
                   <span>{t('shareAvatarUpload')}</span>
                 </button>
 
-                {playerProfile.avatarDataUrl && (
+                {profileDraft.avatarDataUrl && (
                   <button
                     type="button"
                     onClick={() => {
-                      void updatePlayerProfile({
-                        ...playerProfile,
+                      const nextProfile: PlayerProfile = {
+                        ...profileDraftRef.current,
                         avatarDataUrl: undefined,
-                      });
+                      };
+                      if (profileSaveTimerRef.current !== null) {
+                        clearTimeout(profileSaveTimerRef.current);
+                        profileSaveTimerRef.current = null;
+                      }
+                      dirtyProfileRef.current = false;
+                      profileDraftRef.current = nextProfile;
+                      setProfileDraft(nextProfile);
+                      void updatePlayerProfile(nextProfile);
                     }}
                     className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs text-[var(--text-secondary)]"
                     style={{ borderColor: 'var(--border-subtle)' }}
@@ -951,7 +1100,7 @@ export function ShareStudioPage() {
               </div>
             </div>
 
-            {/* 昵称、背号、球队名与位置角色 */}
+            {/* 昵称、背号、球队名与位置角色（文本输入 300ms 防抖 + 失焦立即落盘） */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
@@ -960,13 +1109,11 @@ export function ShareStudioPage() {
                 <input
                   type="text"
                   maxLength={20}
-                  value={playerProfile.nickname}
+                  value={profileDraft.nickname}
                   onChange={(e) => {
-                    void updatePlayerProfile({
-                      ...playerProfile,
-                      nickname: e.target.value,
-                    });
+                    scheduleProfileDraftUpdate({ nickname: e.target.value });
                   }}
+                  onBlur={flushProfileDraft}
                   placeholder={lang === 'zh' ? '例如：阿飞 / YY' : 'e.g. Alex'}
                   className="w-full rounded-xl border px-3 py-2 text-xs sm:text-sm outline-none"
                   style={{
@@ -984,14 +1131,12 @@ export function ShareStudioPage() {
                 <input
                   type="text"
                   maxLength={4}
-                  value={playerProfile.jerseyNumber}
+                  value={profileDraft.jerseyNumber}
                   onChange={(e) => {
                     const cleaned = e.target.value.replace(/[^0-9A-Za-z]/g, '');
-                    void updatePlayerProfile({
-                      ...playerProfile,
-                      jerseyNumber: cleaned,
-                    });
+                    scheduleProfileDraftUpdate({ jerseyNumber: cleaned });
                   }}
+                  onBlur={flushProfileDraft}
                   placeholder="25"
                   className="font-mono-tabular w-full rounded-xl border px-3 py-2 text-xs sm:text-sm outline-none"
                   style={{
@@ -1009,13 +1154,11 @@ export function ShareStudioPage() {
                 <input
                   type="text"
                   maxLength={24}
-                  value={playerProfile.teamName}
+                  value={profileDraft.teamName}
                   onChange={(e) => {
-                    void updatePlayerProfile({
-                      ...playerProfile,
-                      teamName: e.target.value,
-                    });
+                    scheduleProfileDraftUpdate({ teamName: e.target.value });
                   }}
+                  onBlur={flushProfileDraft}
                   placeholder={
                     lang === 'zh' ? '例如：Off-Beat Club' : 'e.g. Off-Beat'
                   }
@@ -1034,16 +1177,24 @@ export function ShareStudioPage() {
                 </span>
                 <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                   {roles.map((r) => {
-                    const active = playerProfile.role === r.value;
+                    const active = profileDraft.role === r.value;
                     return (
                       <button
                         key={r.value || 'none'}
                         type="button"
                         onClick={() => {
-                          void updatePlayerProfile({
-                            ...playerProfile,
+                          const nextProfile: PlayerProfile = {
+                            ...profileDraftRef.current,
                             role: r.value,
-                          });
+                          };
+                          if (profileSaveTimerRef.current !== null) {
+                            clearTimeout(profileSaveTimerRef.current);
+                            profileSaveTimerRef.current = null;
+                          }
+                          dirtyProfileRef.current = false;
+                          profileDraftRef.current = nextProfile;
+                          setProfileDraft(nextProfile);
+                          void updatePlayerProfile(nextProfile);
                         }}
                         className="rounded-lg border px-2 py-2 text-[11px] font-semibold transition-colors"
                         style={{

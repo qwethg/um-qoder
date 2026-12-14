@@ -3,8 +3,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from 'react';
@@ -105,7 +108,11 @@ export interface AppContextValue {
   latestAssessment: AssessmentRecord | null;
   previousAssessment: AssessmentRecord | null;
   saveAssessment: (record: AssessmentRecord) => Promise<void>;
-  updateAssessmentVerdict: (assessmentId: string, verdict: string) => Promise<void>;
+  patchAssessmentRecord: (record: AssessmentRecord) => void;
+  updateAssessmentVerdict: (
+    assessmentId: string,
+    verdict: string,
+  ) => Promise<void>;
   saveAssessmentReflection: (
     assessmentId: string,
     patch: AssessmentReflectionPatch,
@@ -175,6 +182,40 @@ export interface AppContextValue {
   ) => Promise<BackupPayloadV2>;
   clearAllData: () => Promise<void>;
   reloadAllData: () => Promise<void>;
+}
+
+/**
+ * 零第三方依赖外部订阅存储容器（配合 React 19 useSyncExternalStore 实现细粒度切片订阅）
+ */
+interface AppExternalStore {
+  getSnapshot: () => AppContextValue;
+  setSnapshot: (next: AppContextValue) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+/** 创建轻量级外部状态广播源 */
+function createAppExternalStore(initialValue: AppContextValue): AppExternalStore {
+  let current = initialValue;
+  const listeners = new Set<() => void>();
+
+  return {
+    getSnapshot: () => current,
+    setSnapshot: (next: AppContextValue) => {
+      if (Object.is(current, next)) {
+        return;
+      }
+      current = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 /** 合法顶层路由集合（v3 新增 'team' 球队星盘工坊） */
@@ -314,7 +355,9 @@ function reconcileMicroFocusAndPacts(
 }
 
 /** 按篇章序号升序排列理想篇章，若为空则回退至初始第 1 篇章 */
-function normalizeChapters(rawChapters: readonly HorizonChapter[]): HorizonChapter[] {
+function normalizeChapters(
+  rawChapters: readonly HorizonChapter[],
+): HorizonChapter[] {
   if (!Array.isArray(rawChapters) || rawChapters.length === 0) {
     return [DEFAULT_INITIAL_CHAPTER];
   }
@@ -322,7 +365,9 @@ function normalizeChapters(rawChapters: readonly HorizonChapter[]): HorizonChapt
 }
 
 /** 按创建时间倒序排列草地脉冲随记（最新在前） */
-function sortFieldPulsesDesc(notes: readonly FieldPulseNote[]): FieldPulseNote[] {
+function sortFieldPulsesDesc(
+  notes: readonly FieldPulseNote[],
+): FieldPulseNote[] {
   return [...notes].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
@@ -336,11 +381,17 @@ function sortAssessmentsDesc(records: AssessmentRecord[]): AssessmentRecord[] {
 }
 
 /** 从浏览器 location.hash 解析当前路由及是否显式指定了非默认子路由 */
-function parseRouteFromHash(): { route: AppRoute; isExplicitNonDashboard: boolean } {
+function parseRouteFromHash(): {
+  route: AppRoute;
+  isExplicitNonDashboard: boolean;
+} {
   if (typeof window === 'undefined') {
     return { route: 'dashboard', isExplicitNonDashboard: false };
   }
-  const cleaned = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  const cleaned = window.location.hash
+    .replace(/^#\/?/, '')
+    .trim()
+    .toLowerCase();
   if (VALID_ROUTES.has(cleaned as AppRoute)) {
     const matched = cleaned as AppRoute;
     return {
@@ -353,18 +404,29 @@ function parseRouteFromHash(): { route: AppRoute; isExplicitNonDashboard: boolea
 
 /** 检测系统级深色模式偏好 */
 function getSystemPrefersDark(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
     return false;
   }
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-const AppContext = createContext<AppContextValue | null>(null);
+/** 恒等选择器常量，供兼容全量读取的 useApp() 复用 */
+const IDENTITY_SELECTOR = (state: AppContextValue): AppContextValue => state;
+
+/** 仅传递恒定引用 Store 容器的顶层 Context，避免 Context 树级联广播无效重渲染 */
+const AppStoreContext = createContext<AppExternalStore | null>(null);
 
 /**
- * 全局响应式应用状态提供者：连接 Dexie 本地数据库、主题同步与 Hash 路由
+ * 全局响应式应用状态提供者：连接原生 IndexedDB 引擎、外部切片订阅 Store、主题同步与 Hash 路由
  */
-export function AppProvider({ children }: { children: ReactNode }): ReactElement {
+export function AppProvider({
+  children,
+}: {
+  children: ReactNode;
+}): ReactElement {
   // 老用户具备有效启动壳层快照时直接零阻塞进入壳层，后台单事务静默水合 IndexedDB
   const [isReady, setIsReady] = useState<boolean>(
     () => readBootShell()?.hasCompletedOnboarding === true,
@@ -408,7 +470,10 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
 
   // 监听操作系统级深浅色切换
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
       return undefined;
     }
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -597,7 +662,8 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
         (id) =>
           existingMap.get(id) ?? {
             abilityId: id,
-            cueAndAction: DEFAULT_MICRO_PACT_TEMPLATES[id][preferences.language],
+            cueAndAction:
+              DEFAULT_MICRO_PACT_TEMPLATES[id][preferences.language],
             createdAt: nowIso,
           },
       );
@@ -657,19 +723,39 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     [assessments],
   );
 
+  /**
+   * 在内存中局部更新或插入单条评估记录（保持按 createdAt 倒序），无需重跑全量 IndexedDB 查询
+   */
+  const patchAssessmentRecord = useCallback(
+    (record: AssessmentRecord): void => {
+      setAssessments((prev) => {
+        const idx = prev.findIndex((item) => item.id === record.id);
+        if (idx >= 0) {
+          const existing = prev[idx]!;
+          if (existing.createdAt === record.createdAt) {
+            const copy = prev.slice();
+            copy[idx] = record;
+            return copy;
+          }
+          const filtered = prev.filter((item) => item.id !== record.id);
+          return sortAssessmentsDesc([record, ...filtered]);
+        }
+        return sortAssessmentsDesc([record, ...prev]);
+      });
+    },
+    [],
+  );
+
   const saveAssessment = useCallback(
     async (record: AssessmentRecord): Promise<void> => {
       await db.saveAssessment(record);
-      setAssessments((prev) => {
-        const filtered = prev.filter((item) => item.id !== record.id);
-        return sortAssessmentsDesc([record, ...filtered]);
-      });
+      patchAssessmentRecord(record);
       if (record.microFocusIds && record.microFocusIds.length > 0) {
         const cleanFocus = sanitizeMicroFocusIds(record.microFocusIds);
         await setActiveMicroFocusIds(cleanFocus);
       }
     },
-    [setActiveMicroFocusIds],
+    [patchAssessmentRecord, setActiveMicroFocusIds],
   );
 
   const updateAssessmentVerdict = useCallback(
@@ -684,11 +770,9 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
         aiVerdict: cleanVerdict || undefined,
       };
       await db.saveAssessment(updated);
-      setAssessments((prev) =>
-        prev.map((item) => (item.id === assessmentId ? updated : item)),
-      );
+      patchAssessmentRecord(updated);
     },
-    [],
+    [patchAssessmentRecord],
   );
 
   const saveAssessmentReflection = useCallback(
@@ -713,11 +797,9 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
           : {}),
       };
       await db.saveAssessment(updated);
-      setAssessments((prev) =>
-        prev.map((item) => (item.id === assessmentId ? updated : item)),
-      );
+      patchAssessmentRecord(updated);
     },
-    [],
+    [patchAssessmentRecord],
   );
 
   const deleteAssessment = useCallback(
@@ -746,7 +828,9 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
   }, [chapters]);
 
   // 预计算当前语言下 12 项能力的完整目标锚点字典，getGoalDescriptions 退化为 O(1) 直接索引
-  const resolvedGoalMap = useMemo<Record<AbilityId, Record<GoalTier, string>>>(() => {
+  const resolvedGoalMap = useMemo<
+    Record<AbilityId, Record<GoalTier, string>>
+  >(() => {
     const isEn = preferences.language === 'en';
     const langDefaultSource = isEn
       ? DEFAULT_GOAL_DESCRIPTIONS_EN
@@ -780,7 +864,8 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
   }, [goalSettingsMap, preferences.language]);
 
   const getGoalDescriptions = useCallback(
-    (abilityId: AbilityId): Record<GoalTier, string> => resolvedGoalMap[abilityId],
+    (abilityId: AbilityId): Record<GoalTier, string> =>
+      resolvedGoalMap[abilityId],
     [resolvedGoalMap],
   );
 
@@ -793,7 +878,8 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       const nextRecord: GoalSettingRecord = {
         abilityId,
         scoreDescriptions: {
-          ...(existing?.scoreDescriptions ?? DEFAULT_GOAL_DESCRIPTIONS[abilityId]),
+          ...(existing?.scoreDescriptions ??
+            DEFAULT_GOAL_DESCRIPTIONS[abilityId]),
           ...descriptions,
         },
       };
@@ -1119,6 +1205,7 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       latestAssessment,
       previousAssessment,
       saveAssessment,
+      patchAssessmentRecord,
       updateAssessmentVerdict,
       saveAssessmentReflection,
       deleteAssessment,
@@ -1205,6 +1292,7 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
       navigate,
       openAssessStudio,
       openShareStudio,
+      patchAssessmentRecord,
       playerProfile,
       preferences,
       previousAssessment,
@@ -1233,18 +1321,85 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     ],
   );
 
+  // 初始化恒定引用的外部 Store 实例，并通过 useLayoutEffect 在每次提交阶段同步通知切片订阅者
+  const [store] = useState<AppExternalStore>(() =>
+    createAppExternalStore(contextValue),
+  );
+
+  useLayoutEffect(() => {
+    store.setSnapshot(contextValue);
+  }, [store, contextValue]);
+
   return (
-    <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>
+    <AppStoreContext.Provider value={store}>
+      {children}
+    </AppStoreContext.Provider>
   );
 }
 
 /**
- * 读取全局应用状态中心的自定义 Hook
+ * 基于 React 19 useSyncExternalStore 按需订阅全局状态切片（仅在所选字段变化时触发组件重渲染）
+ */
+export function useAppSelector<T>(
+  selector: (state: AppContextValue) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const store = useContext(AppStoreContext);
+  if (!store) {
+    throw new Error('useAppSelector 必须在 <AppProvider> 内部调用');
+  }
+
+  const selectorRef = useRef(selector);
+  const isEqualRef = useRef(isEqual);
+  const cacheRef = useRef<{
+    hasValue: boolean;
+    rawState: AppContextValue | null;
+    selected: T | undefined;
+  }>({
+    hasValue: false,
+    rawState: null,
+    selected: undefined,
+  });
+
+  useLayoutEffect(() => {
+    selectorRef.current = selector;
+    isEqualRef.current = isEqual;
+  });
+
+  const getSelectedSnapshot = useCallback((): T => {
+    const raw = store.getSnapshot();
+    const cached = cacheRef.current;
+    if (cached.hasValue && Object.is(cached.rawState, raw)) {
+      return cached.selected as T;
+    }
+    const nextSelected = selectorRef.current(raw);
+    if (
+      cached.hasValue &&
+      isEqualRef.current(cached.selected as T, nextSelected)
+    ) {
+      cached.rawState = raw;
+      return cached.selected as T;
+    }
+    cached.hasValue = true;
+    cached.rawState = raw;
+    cached.selected = nextSelected;
+    return nextSelected;
+  }, [store]);
+
+  return useSyncExternalStore(
+    store.subscribe,
+    getSelectedSnapshot,
+    getSelectedSnapshot,
+  );
+}
+
+/**
+ * 读取全局应用状态中心的自定义 Hook（100% 向后兼容）
  */
 export function useApp(): AppContextValue {
-  const ctx = useContext(AppContext);
-  if (!ctx) {
+  const store = useContext(AppStoreContext);
+  if (!store) {
     throw new Error('useApp 必须在 <AppProvider> 内部调用');
   }
-  return ctx;
+  return useAppSelector(IDENTITY_SELECTOR);
 }

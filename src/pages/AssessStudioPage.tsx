@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -878,11 +877,7 @@ export function AssessStudioPage() {
       : 0;
 
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="mx-auto max-w-4xl space-y-6 pb-12"
-      >
+      <div className="uw-fade-up mx-auto max-w-4xl space-y-6 pb-12">
         {/* 揭晓仪式横幅与新旧双轮对比 */}
         <div className="surface-card p-6 sm:p-8">
           <div className="text-center">
@@ -937,12 +932,7 @@ export function AssessStudioPage() {
           </div>
 
           <div className="mt-6 grid grid-cols-1 items-center gap-6 md:grid-cols-12">
-            <motion.div
-              initial={{ scale: 0.92, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 220, damping: 24 }}
-              className="mx-auto w-full max-w-[380px] md:col-span-7"
-            >
+            <div className="uw-pop-in mx-auto w-full max-w-[380px] md:col-span-7">
               <UltimateWheelChart
                 scores={savedCeremonyRecord.scores}
                 comparisonScores={ceremonyBaseline?.scores}
@@ -953,7 +943,7 @@ export function AssessStudioPage() {
                 animated
                 language={lang}
               />
-            </motion.div>
+            </div>
 
             <div className="space-y-4 md:col-span-5">
               <div
@@ -1114,7 +1104,7 @@ export function AssessStudioPage() {
           assessment={savedCeremonyRecord}
           comparisonAssessment={ceremonyBaseline}
         />
-      </motion.div>
+      </div>
     );
   }
 
@@ -1554,10 +1544,8 @@ export function AssessStudioPage() {
 
           {/* 回响开场（Echo Opening）：4 幕模式第 1 幕展示上周期微契约与近期草地脉冲随记 */}
           {showEchoOpening && (
-            <motion.section
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="surface-card p-5 sm:p-6 space-y-4"
+            <section
+              className="uw-fade-up surface-card p-5 sm:p-6 space-y-4"
               style={{ borderLeft: '3px solid var(--brand-accent)' }}
             >
               <div>
@@ -1633,7 +1621,7 @@ export function AssessStudioPage() {
                   );
                 })}
               </div>
-            </motion.section>
+            </section>
           )}
 
           {/* 移动端盲评提示条（仅在小屏盲评模式下展示） */}
