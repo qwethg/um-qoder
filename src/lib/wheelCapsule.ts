@@ -345,72 +345,142 @@ export function computeTeamConstellation(
 
   // 5. 无排行榜互补镜像搭档推荐（Synergy Pairs）
   // 规则：若队员 A 在能力 k 上稳健（>= 7.0）且 k 属于 B 的微契约需求；若双方互补则优先评为双向镜像互助
-  const synergyPairs: SynergyPair[] = [];
+  // 采用 12 维倒排桶 + 预计算显示名，跳过无交集配对并保持与原双层循环 100% 一致的配对结果与排序
+  const displayNames: string[] = new Array<string>(memberCount);
+  const strongByAbility: Record<AbilityId, number[]> = {
+    running_jumping: [],
+    agility: [],
+    endurance: [],
+    spatial_awareness: [],
+    timing: [],
+    game_iq: [],
+    throwing: [],
+    catching: [],
+    marking: [],
+    defending: [],
+    teamwork: [],
+    mentality: [],
+  };
 
-  for (let i = 0; i < members.length; i++) {
-    for (let j = i + 1; j < members.length; j++) {
-      const a = members[i]!;
-      const b = members[j]!;
-
-      // A 可赋能 B 的能力项：A 得分 >= 7.0 且落在 B 的 microFocusIds 中
-      const aHelpsBOn = (b.microFocusIds ?? []).filter(
-        (id) => (a.scores[id] ?? 0) >= 7.0,
-      );
-
-      // B 可赋能 A 的能力项：B 得分 >= 7.0 且落在 A 的 microFocusIds 中
-      const bHelpsAOn = (a.microFocusIds ?? []).filter(
-        (id) => (b.scores[id] ?? 0) >= 7.0,
-      );
-
-      if (aHelpsBOn.length > 0 || bHelpsAOn.length > 0) {
-        const isMutual = aHelpsBOn.length > 0 && bHelpsAOn.length > 0;
-        const pairId = `${a.id}__${b.id}`;
-
-        const aDisplayName = a.nickname + (a.jerseyNumber ? ` #${a.jerseyNumber}` : '');
-        const bDisplayName = b.nickname + (b.jerseyNumber ? ` #${b.jerseyNumber}` : '');
-
-        const aHelpNamesZh = aHelpsBOn.map((id) => ABILITY_MAP[id]?.nameZh ?? id).join('、');
-        const bHelpNamesZh = bHelpsAOn.map((id) => ABILITY_MAP[id]?.nameZh ?? id).join('、');
-        const aHelpNamesEn = aHelpsBOn.map((id) => ABILITY_MAP[id]?.nameEn ?? id).join(', ');
-        const bHelpNamesEn = bHelpsAOn.map((id) => ABILITY_MAP[id]?.nameEn ?? id).join(', ');
-
-        let summaryZh = '';
-        let summaryEn = '';
-
-        if (isMutual) {
-          summaryZh = `${aDisplayName}（擅长 ${aHelpNamesZh}）与 ${bDisplayName}（擅长 ${bHelpNamesZh}）构成双向镜像互助搭档，热身与训练中可针对性相互带练。`;
-          summaryEn = `${aDisplayName} (strong in ${aHelpNamesEn}) and ${bDisplayName} (strong in ${bHelpNamesEn}) form a mutual synergy pair for partner warm-ups.`;
-        } else if (aHelpsBOn.length > 0) {
-          summaryZh = `${aDisplayName} 可在 ${aHelpNamesZh} 上带动 ${bDisplayName} 热身结对，协助其攻克本周期微契约。`;
-          summaryEn = `${aDisplayName} can mentor ${bDisplayName} on ${aHelpNamesEn} during partner drills to fulfill micro-pacts.`;
-        } else {
-          summaryZh = `${bDisplayName} 可在 ${bHelpNamesZh} 上带动 ${aDisplayName} 热身结对，协助其攻克本周期微契约。`;
-          summaryEn = `${bDisplayName} can mentor ${aDisplayName} on ${bHelpNamesEn} during partner drills to fulfill micro-pacts.`;
-        }
-
-        synergyPairs.push({
-          id: pairId,
-          memberA: aDisplayName,
-          memberB: bDisplayName,
-          isMutual,
-          aHelpsBOn,
-          bHelpsAOn,
-          summaryZh,
-          summaryEn,
-        });
+  for (let i = 0; i < memberCount; i += 1) {
+    const member = members[i]!;
+    displayNames[i] =
+      member.nickname + (member.jerseyNumber ? ` #${member.jerseyNumber}` : '');
+    for (const id of ABILITY_IDS) {
+      if ((member.scores[id] ?? 0) >= 7.0) {
+        strongByAbility[id].push(i);
       }
     }
   }
 
-  // 排序：双向互助 (isMutual) 优先排前，其次按互助能力项总数从多到少排列
-  synergyPairs.sort((p1, p2) => {
+  // 按配对编码键 (i * memberCount + j, 保证 i < j) 聚合双向赋能关系，并保留原始 microFocusIds 顺序
+  const pairEdgeMap = new Map<
+    number,
+    { i: number; j: number; aHelpsBOn: AbilityId[]; bHelpsAOn: AbilityId[] }
+  >();
+
+  for (let seekerIdx = 0; seekerIdx < memberCount; seekerIdx += 1) {
+    const seekerFocus = members[seekerIdx]!.microFocusIds;
+    if (!seekerFocus || seekerFocus.length === 0) {
+      continue;
+    }
+
+    for (const abilityId of seekerFocus) {
+      const mentors = strongByAbility[abilityId];
+      for (let mIdx = 0; mIdx < mentors.length; mIdx += 1) {
+        const mentorIdx = mentors[mIdx]!;
+        if (mentorIdx === seekerIdx) {
+          continue;
+        }
+        const i = mentorIdx < seekerIdx ? mentorIdx : seekerIdx;
+        const j = mentorIdx < seekerIdx ? seekerIdx : mentorIdx;
+        const key = i * memberCount + j;
+
+        let edge = pairEdgeMap.get(key);
+        if (!edge) {
+          edge = { i, j, aHelpsBOn: [], bHelpsAOn: [] };
+          pairEdgeMap.set(key, edge);
+        }
+
+        if (mentorIdx < seekerIdx) {
+          edge.aHelpsBOn.push(abilityId);
+        } else {
+          edge.bHelpsAOn.push(abilityId);
+        }
+      }
+    }
+  }
+
+  const rankedPairs: Array<{ key: number; pair: SynergyPair }> = [];
+
+  for (const [key, edge] of pairEdgeMap) {
+    const a = members[edge.i]!;
+    const b = members[edge.j]!;
+    const { aHelpsBOn, bHelpsAOn } = edge;
+    const isMutual = aHelpsBOn.length > 0 && bHelpsAOn.length > 0;
+    const pairId = `${a.id}__${b.id}`;
+
+    const aDisplayName = displayNames[edge.i]!;
+    const bDisplayName = displayNames[edge.j]!;
+
+    const aHelpNamesZh = aHelpsBOn
+      .map((id) => ABILITY_MAP[id]?.nameZh ?? id)
+      .join('、');
+    const bHelpNamesZh = bHelpsAOn
+      .map((id) => ABILITY_MAP[id]?.nameZh ?? id)
+      .join('、');
+    const aHelpNamesEn = aHelpsBOn
+      .map((id) => ABILITY_MAP[id]?.nameEn ?? id)
+      .join(', ');
+    const bHelpNamesEn = bHelpsAOn
+      .map((id) => ABILITY_MAP[id]?.nameEn ?? id)
+      .join(', ');
+
+    let summaryZh = '';
+    let summaryEn = '';
+
+    if (isMutual) {
+      summaryZh = `${aDisplayName}（擅长 ${aHelpNamesZh}）与 ${bDisplayName}（擅长 ${bHelpNamesZh}）构成双向镜像互助搭档，热身与训练中可针对性相互带练。`;
+      summaryEn = `${aDisplayName} (strong in ${aHelpNamesEn}) and ${bDisplayName} (strong in ${bHelpNamesEn}) form a mutual synergy pair for partner warm-ups.`;
+    } else if (aHelpsBOn.length > 0) {
+      summaryZh = `${aDisplayName} 可在 ${aHelpNamesZh} 上带动 ${bDisplayName} 热身结对，协助其攻克本周期微契约。`;
+      summaryEn = `${aDisplayName} can mentor ${bDisplayName} on ${aHelpNamesEn} during partner drills to fulfill micro-pacts.`;
+    } else {
+      summaryZh = `${bDisplayName} 可在 ${bHelpNamesZh} 上带动 ${aDisplayName} 热身结对，协助其攻克本周期微契约。`;
+      summaryEn = `${bDisplayName} can mentor ${aDisplayName} on ${bHelpNamesEn} during partner drills to fulfill micro-pacts.`;
+    }
+
+    rankedPairs.push({
+      key,
+      pair: {
+        id: pairId,
+        memberA: aDisplayName,
+        memberB: bDisplayName,
+        isMutual,
+        aHelpsBOn,
+        bHelpsAOn,
+        summaryZh,
+        summaryEn,
+      },
+    });
+  }
+
+  // 排序：双向互助 (isMutual) 优先排前，其次按互助能力项总数降序，再按 (i, j) 原始顺序稳定兜底
+  rankedPairs.sort((r1, r2) => {
+    const p1 = r1.pair;
+    const p2 = r2.pair;
     if (p1.isMutual !== p2.isMutual) {
       return p1.isMutual ? -1 : 1;
     }
     const count1 = p1.aHelpsBOn.length + p1.bHelpsAOn.length;
     const count2 = p2.aHelpsBOn.length + p2.bHelpsAOn.length;
-    return count2 - count1;
+    if (count1 !== count2) {
+      return count2 - count1;
+    }
+    return r1.key - r2.key;
   });
+
+  const synergyPairs: SynergyPair[] = rankedPairs.map((item) => item.pair);
 
   return {
     memberCount,

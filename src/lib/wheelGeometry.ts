@@ -9,6 +9,7 @@ import { ABILITIES } from '../constants/abilities';
 /**
  * Ultimate Wheel v2 正十二边形蛛网与 10 阶等腰梯形花瓣几何引擎
  * 核心几何铁律：所有同心刻度与花瓣内外边缘均为严格的正十二边形直线弦，绝不使用圆弧。
+ * 内置模块级 12 扇区单位三角函数查找表、快速整数舍入 SVG 序列化与有界环/锚点几何缓存。
  */
 
 /** 花瓣扇区微缝内缩参数 */
@@ -31,6 +32,21 @@ export interface DodecagonRingGeometry {
   svgPoints: string;
 }
 
+/** 预计算扇区单位三角函数条目 */
+interface SectorTrigEntry {
+  readonly centerDeg: number;
+  readonly leftDeg: number;
+  readonly rightDeg: number;
+  readonly ux: number;
+  readonly uy: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly leftCos: number;
+  readonly leftSin: number;
+  readonly rightCos: number;
+  readonly rightSin: number;
+}
+
 /** 扇区角度弧度常量：半扇区张角 15° */
 const HALF_SECTOR_DEG = 15;
 const HALF_SECTOR_RAD = (HALF_SECTOR_DEG * Math.PI) / 180;
@@ -38,10 +54,88 @@ const COS_15 = Math.cos(HALF_SECTOR_RAD);
 const SIN_15 = Math.sin(HALF_SECTOR_RAD);
 const TAN_15 = Math.tan(HALF_SECTOR_RAD);
 
+/** 几何环与标签锚点有界缓存上限 */
+const GEOMETRY_CACHE_MAX = 32;
+
 /**
  * 标准顺时针 12 项极限飞盘核心能力定义（直接复用 abilities.ts 单一权威源，Spec §2.1）
  */
 export const DEFAULT_WHEEL_ABILITIES: readonly AbilityDefinition[] = ABILITIES;
+
+/** 角度转弧度 */
+export function degToRad(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+/** 模块初始化阶段一次性预计算的 12 扇区单位向量与左右射线余弦/正弦表 */
+const SECTOR_TRIG_TABLE: readonly SectorTrigEntry[] = Array.from(
+  { length: 12 },
+  (_, i) => {
+    const centerDeg = -90 + i * 30;
+    const leftDeg = centerDeg - HALF_SECTOR_DEG;
+    const rightDeg = centerDeg + HALF_SECTOR_DEG;
+    const centerRad = degToRad(centerDeg);
+    const leftRad = degToRad(leftDeg);
+    const rightRad = degToRad(rightDeg);
+    const ux = Math.cos(centerRad);
+    const uy = Math.sin(centerRad);
+    return Object.freeze({
+      centerDeg,
+      leftDeg,
+      rightDeg,
+      ux,
+      uy,
+      vx: -uy,
+      vy: ux,
+      leftCos: Math.cos(leftRad),
+      leftSin: Math.sin(leftRad),
+      rightCos: Math.cos(rightRad),
+      rightSin: Math.sin(rightRad),
+    });
+  },
+);
+
+/** 默认 12 项能力同维度序号 O(1) 查找表 */
+const DEFAULT_SIBLING_MAP = new Map<
+  string,
+  { siblingIndex: number; siblingTotal: number }
+>();
+for (const target of DEFAULT_WHEEL_ABILITIES) {
+  const siblings = DEFAULT_WHEEL_ABILITIES.filter(
+    (item) => item.category === target.category,
+  );
+  const idx = siblings.findIndex((item) => item.id === target.id);
+  DEFAULT_SIBLING_MAP.set(target.id, {
+    siblingIndex: idx >= 0 ? idx : 0,
+    siblingTotal: Math.max(1, siblings.length),
+  });
+}
+
+/** 同心正十二边形网格有界缓存 */
+const dodecagonRingsCache = new Map<string, readonly DodecagonRingGeometry[]>();
+/** 外圈标签锚点有界缓存 */
+const labelAnchorsCache = new Map<string, readonly WheelLabelAnchor[]>();
+
+/** 有界缓存写入辅助 */
+function setBoundedGeometryCache<V>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+): void {
+  if (cache.size >= GEOMETRY_CACHE_MAX && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
+/** 获取归一化后的扇区三角函数预计算项 */
+function getSectorTrig(sectorIndex: number): SectorTrigEntry {
+  const normalizedIndex = ((Math.trunc(sectorIndex) % 12) + 12) % 12;
+  return SECTOR_TRIG_TABLE[normalizedIndex]!;
+}
 
 /** 数值区间钳制辅助函数 */
 function clamp(value: number, min: number, max: number): number {
@@ -51,16 +145,23 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-/** 角度转弧度 */
-export function degToRad(deg: number): number {
-  return (deg * Math.PI) / 180;
-}
-
-/** 将二维点集格式化为高可读性的 SVG points 属性字符串 */
+/** 将二维点集快速格式化为保留最多 3 位小数的 SVG points 属性字符串（零中间数组分配） */
 export function pointsToSvgString(points: readonly Point2D[]): string {
-  return points
-    .map((pt) => `${ Number(pt.x.toFixed(3)) },${ Number(pt.y.toFixed(3)) }`)
-    .join(' ');
+  const len = points.length;
+  if (len === 0) {
+    return '';
+  }
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    const pt = points[i]!;
+    const rx = Math.round(pt.x * 1000) / 1000;
+    const ry = Math.round(pt.y * 1000) / 1000;
+    if (i > 0) {
+      out += ' ';
+    }
+    out += `${rx},${ry}`;
+  }
+  return out;
 }
 
 /**
@@ -74,12 +175,11 @@ export function getSectorAngles(sectorIndex: number): {
   leftDeg: number;
   rightDeg: number;
 } {
-  const normalizedIndex = ((Math.trunc(sectorIndex) % 12) + 12) % 12;
-  const centerDeg = -90 + normalizedIndex * 30;
+  const entry = getSectorTrig(sectorIndex);
   return {
-    centerDeg,
-    leftDeg: centerDeg - HALF_SECTOR_DEG,
-    rightDeg: centerDeg + HALF_SECTOR_DEG,
+    centerDeg: entry.centerDeg,
+    leftDeg: entry.leftDeg,
+    rightDeg: entry.rightDeg,
   };
 }
 
@@ -90,6 +190,12 @@ export function getAbilitySiblingPosition(
   abilities: readonly AbilityDefinition[],
   target: AbilityDefinition,
 ): { siblingIndex: number; siblingTotal: number } {
+  if (abilities === DEFAULT_WHEEL_ABILITIES) {
+    const fast = DEFAULT_SIBLING_MAP.get(target.id);
+    if (fast !== undefined) {
+      return fast;
+    }
+  }
   const siblings = abilities.filter((item) => item.category === target.category);
   const idx = siblings.findIndex((item) => item.id === target.id);
   return {
@@ -110,18 +216,17 @@ export function computeDodecagonRingPoints(
   const safeRadius = Math.max(0, radius);
   const points: Point2D[] = [];
   for (let i = 0; i < 12; i += 1) {
-    const { leftDeg } = getSectorAngles(i);
-    const rad = degToRad(leftDeg);
+    const trig = SECTOR_TRIG_TABLE[i]!;
     points.push({
-      x: cx + safeRadius * Math.cos(rad),
-      y: cy + safeRadius * Math.sin(rad),
+      x: cx + safeRadius * trig.leftCos,
+      y: cy + safeRadius * trig.leftSin,
     });
   }
   return points;
 }
 
 /**
- * 一次性生成 K=10 层同心正十二边形蛛网环几何数据（r_k = maxR * k / 10）
+ * 一次性生成 K=10 层同心正十二边形蛛网环几何数据（r_k = maxR * k / 10，内置 32 条有界缓存）
  */
 export function computeAllDodecagonRings(
   cx: number,
@@ -129,10 +234,17 @@ export function computeAllDodecagonRings(
   maxR: number,
   ringCount = 10,
 ): DodecagonRingGeometry[] {
-  const rings: DodecagonRingGeometry[] = [];
   const total = Math.max(1, Math.trunc(ringCount));
+  const safeMaxR = Math.max(0, maxR);
+  const cacheKey = `${cx}|${cy}|${safeMaxR}|${total}`;
+  const cached = dodecagonRingsCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached.slice();
+  }
+
+  const rings: DodecagonRingGeometry[] = [];
   for (let step = 1; step <= total; step += 1) {
-    const radius = (Math.max(0, maxR) * step) / total;
+    const radius = (safeMaxR * step) / total;
     const points = computeDodecagonRingPoints(cx, cy, radius);
     rings.push({
       step,
@@ -141,7 +253,9 @@ export function computeAllDodecagonRings(
       svgPoints: pointsToSvgString(points),
     });
   }
-  return rings;
+
+  setBoundedGeometryCache(dodecagonRingsCache, cacheKey, Object.freeze(rings));
+  return rings.slice();
 }
 
 /**
@@ -153,14 +267,12 @@ export function computeSectorWedgePoints(
   radius: number,
   sectorIndex: number,
 ): [Point2D, Point2D, Point2D] {
-  const { leftDeg, rightDeg } = getSectorAngles(sectorIndex);
-  const leftRad = degToRad(leftDeg);
-  const rightRad = degToRad(rightDeg);
+  const trig = getSectorTrig(sectorIndex);
   const r = Math.max(0, radius);
   return [
     { x: cx, y: cy },
-    { x: cx + r * Math.cos(leftRad), y: cy + r * Math.sin(leftRad) },
-    { x: cx + r * Math.cos(rightRad), y: cy + r * Math.sin(rightRad) },
+    { x: cx + r * trig.leftCos, y: cy + r * trig.leftSin },
+    { x: cx + r * trig.rightCos, y: cy + r * trig.rightSin },
   ];
 }
 
@@ -198,46 +310,21 @@ export function computePetalTrapezoids(
   // 拆解完整阶数 m 与可选的 0.5 半高阶
   const fullSteps = Math.floor(clampedScore + 1e-6);
   const hasHalfStep = fullSteps < 10 && clampedScore - fullSteps >= 0.5 - 1e-6;
+  const totalSteps = fullSteps + (hasHalfStep ? 1 : 0);
 
-  const { centerDeg } = getSectorAngles(sectorIndex);
-  const centerRad = degToRad(centerDeg);
-
-  // u 为扇区中心向外单位向量，v 为平行于十二边形直线弦（由左向右）的单位切向向量
-  const ux = Math.cos(centerRad);
-  const uy = Math.sin(centerRad);
-  const vx = -uy;
-  const vy = ux;
-
-  const stepSpecs: Array<{
-    step: number;
-    isHalf: boolean;
-    innerLevel: number;
-    outerLevel: number;
-  }> = [];
-
-  for (let k = 1; k <= fullSteps; k += 1) {
-    stepSpecs.push({
-      step: k,
-      isHalf: false,
-      innerLevel: k - 1,
-      outerLevel: k,
-    });
-  }
-
-  if (hasHalfStep) {
-    stepSpecs.push({
-      step: fullSteps + 1,
-      isHalf: true,
-      innerLevel: fullSteps,
-      outerLevel: fullSteps + 0.5,
-    });
-  }
+  // 直接读取预计算单位径向向量 u 与切向弦方向单位向量 v
+  const { ux, uy, vx, vy } = getSectorTrig(sectorIndex);
 
   const trapezoids: PetalTrapezoid[] = [];
 
-  for (const spec of stepSpecs) {
-    const rOuter = (maxR * spec.outerLevel) / 10;
-    const rInner = (maxR * spec.innerLevel) / 10;
+  for (let idx = 0; idx < totalSteps; idx += 1) {
+    const step = idx + 1;
+    const isHalf = idx === fullSteps;
+    const innerLevel = idx;
+    const outerLevel = isHalf ? idx + 0.5 : step;
+
+    const rOuter = (maxR * outerLevel) / 10;
+    const rInner = (maxR * innerLevel) / 10;
 
     // 正十二边形在顶点半径 r 处的直线弦心距（apothem）h = r * cos(15°)
     const hOuter = rOuter * COS_15;
@@ -292,8 +379,8 @@ export function computePetalTrapezoids(
     ];
 
     trapezoids.push({
-      step: spec.step,
-      isHalf: spec.isHalf,
+      step,
+      isHalf,
       vertices,
       svgPoints: pointsToSvgString(vertices),
       outerChord: [outerLeft, outerRight],
@@ -316,11 +403,12 @@ export function computeRadarPolygonPoints(
 ): Point2D[] {
   const safeMaxR = Math.max(0, maxR);
   const points: Point2D[] = [];
+  const isArr = Array.isArray(scores);
 
   for (let i = 0; i < 12; i += 1) {
     let rawScore = 0;
-    if (Array.isArray(scores)) {
-      const val = scores[i];
+    if (isArr) {
+      const val = (scores as readonly number[])[i];
       rawScore = typeof val === 'number' ? val : 0;
     } else {
       const ability = abilities[i] ?? DEFAULT_WHEEL_ABILITIES[i];
@@ -331,12 +419,11 @@ export function computeRadarPolygonPoints(
 
     const clampedScore = clamp(rawScore, 0, 10);
     const radius = (safeMaxR * clampedScore) / 10;
-    const { centerDeg } = getSectorAngles(i);
-    const rad = degToRad(centerDeg);
+    const trig = SECTOR_TRIG_TABLE[i]!;
 
     points.push({
-      x: cx + radius * Math.cos(rad),
-      y: cy + radius * Math.sin(rad),
+      x: cx + radius * trig.ux,
+      y: cy + radius * trig.uy,
     });
   }
 
@@ -344,7 +431,7 @@ export function computeRadarPolygonPoints(
 }
 
 /**
- * 计算外圈 1.16 * R 无遮挡标签排版锚点以及 0.68 * R 海报高分内嵌徽章坐标
+ * 计算外圈 1.16 * R 无遮挡标签排版锚点以及 0.68 * R 海报高分内嵌徽章坐标（内置 32 条有界缓存）
  * - 顶部 (i=0, -90°) 与底部 (i=6, 90°): textAnchor = 'middle'
  * - 右半圈 (i=1..5): textAnchor = 'start'
  * - 左半圈 (i=7..11): textAnchor = 'end'
@@ -357,15 +444,20 @@ export function computeWheelLabelAnchors(
   innerBadgeRadiusFactor = 0.68,
 ): WheelLabelAnchor[] {
   const safeMaxR = Math.max(0, maxR);
+  const cacheKey = `${cx}|${cy}|${safeMaxR}|${outerRadiusFactor}|${innerBadgeRadiusFactor}`;
+  const cached = labelAnchorsCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached.slice();
+  }
+
   const outerR = safeMaxR * outerRadiusFactor;
   const innerR = safeMaxR * innerBadgeRadiusFactor;
   const anchors: WheelLabelAnchor[] = [];
 
   for (let index = 0; index < 12; index += 1) {
-    const { centerDeg } = getSectorAngles(index);
-    const rad = degToRad(centerDeg);
-    const cosVal = Math.cos(rad);
-    const sinVal = Math.sin(rad);
+    const trig = SECTOR_TRIG_TABLE[index]!;
+    const cosVal = trig.ux;
+    const sinVal = trig.uy;
 
     let textAnchor: 'start' | 'middle' | 'end';
     if (Math.abs(cosVal) < 1e-6) {
@@ -387,7 +479,7 @@ export function computeWheelLabelAnchors(
 
     anchors.push({
       index,
-      angleDeg: centerDeg,
+      angleDeg: trig.centerDeg,
       x: cx + outerR * cosVal,
       y: cy + outerR * sinVal,
       textAnchor,
@@ -399,5 +491,6 @@ export function computeWheelLabelAnchors(
     });
   }
 
-  return anchors;
+  setBoundedGeometryCache(labelAnchorsCache, cacheKey, Object.freeze(anchors));
+  return anchors.slice();
 }

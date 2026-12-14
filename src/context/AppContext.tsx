@@ -190,6 +190,34 @@ const VALID_ROUTES: ReadonlySet<AppRoute> = new Set<AppRoute>([
   'settings',
 ]);
 
+/** 目标档位固定序列 */
+const GOAL_TIERS: readonly GoalTier[] = [3, 5, 7, 10];
+
+/**
+ * 模块初始化时一次性预构建官方原型预设双语反查哈希表
+ * 将原本每次渲染 48 次线性 .find() 扫描收敛为 O(1) Map 查表
+ */
+const PRESET_ZH_TO_EN_MAP = new Map<string, string>();
+const PRESET_EN_TO_ZH_MAP = new Map<string, string>();
+
+for (const preset of HORIZON_ARCHETYPE_PRESETS) {
+  for (const abilityId of ABILITY_IDS) {
+    for (const tier of GOAL_TIERS) {
+      const zhText = preset.goalsZh[abilityId][tier];
+      const enText = preset.goalsEn[abilityId][tier];
+      const zhKey = `${abilityId}\0${tier}\0${zhText}`;
+      const enKey = `${abilityId}\0${tier}\0${enText}`;
+      // 保留首次命中语义，与原先数组 .find() 顺序严格一致
+      if (!PRESET_ZH_TO_EN_MAP.has(zhKey)) {
+        PRESET_ZH_TO_EN_MAP.set(zhKey, enText);
+      }
+      if (!PRESET_EN_TO_ZH_MAP.has(enKey)) {
+        PRESET_EN_TO_ZH_MAP.set(enKey, zhText);
+      }
+    }
+  }
+}
+
 /** 校验并收窄能力 ID */
 function isValidAbilityId(id: string): id is AbilityId {
   return (ABILITY_IDS as readonly string[]).includes(id);
@@ -717,47 +745,43 @@ export function AppProvider({ children }: { children: ReactNode }): ReactElement
     return chapters[chapters.length - 1] ?? DEFAULT_INITIAL_CHAPTER;
   }, [chapters]);
 
-  const getGoalDescriptions = useCallback(
-    (abilityId: AbilityId): Record<GoalTier, string> => {
-      const langDefaults =
-        preferences.language === 'en'
-          ? DEFAULT_GOAL_DESCRIPTIONS_EN[abilityId]
-          : DEFAULT_GOAL_DESCRIPTIONS[abilityId];
+  // 预计算当前语言下 12 项能力的完整目标锚点字典，getGoalDescriptions 退化为 O(1) 直接索引
+  const resolvedGoalMap = useMemo<Record<AbilityId, Record<GoalTier, string>>>(() => {
+    const isEn = preferences.language === 'en';
+    const langDefaultSource = isEn
+      ? DEFAULT_GOAL_DESCRIPTIONS_EN
+      : DEFAULT_GOAL_DESCRIPTIONS;
+    const reverseMap = isEn ? PRESET_ZH_TO_EN_MAP : PRESET_EN_TO_ZH_MAP;
+    const result: Partial<Record<AbilityId, Record<GoalTier, string>>> = {};
+
+    for (const abilityId of ABILITY_IDS) {
+      const langDefaults = langDefaultSource[abilityId];
       const customRecord = goalSettingsMap.get(abilityId);
 
       if (!customRecord) {
-        return { ...langDefaults };
+        result[abilityId] = { ...langDefaults };
+        continue;
       }
 
-      const tiers: readonly GoalTier[] = [3, 5, 7, 10];
       const merged: Record<GoalTier, string> = { ...langDefaults };
-
-      for (const tier of tiers) {
+      for (const tier of GOAL_TIERS) {
         const customText = customRecord.scoreDescriptions[tier]?.trim();
         if (!customText) {
           continue;
         }
-        // 若存储文本恰好匹配任一官方预设包的另一语种默认句，则随界面语言自动无损切换显示
-        if (preferences.language === 'en') {
-          const matchedPreset = HORIZON_ARCHETYPE_PRESETS.find(
-            (preset) => preset.goalsZh[abilityId][tier] === customText,
-          );
-          merged[tier] = matchedPreset
-            ? matchedPreset.goalsEn[abilityId][tier]
-            : customText;
-        } else {
-          const matchedPreset = HORIZON_ARCHETYPE_PRESETS.find(
-            (preset) => preset.goalsEn[abilityId][tier] === customText,
-          );
-          merged[tier] = matchedPreset
-            ? matchedPreset.goalsZh[abilityId][tier]
-            : customText;
-        }
+        // 若存储文本恰好匹配任一官方预设包的另一语种默认句，则 O(1) 无损切换显示
+        const mapped = reverseMap.get(`${abilityId}\0${tier}\0${customText}`);
+        merged[tier] = mapped ?? customText;
       }
+      result[abilityId] = merged;
+    }
 
-      return merged;
-    },
-    [goalSettingsMap, preferences.language],
+    return result as Record<AbilityId, Record<GoalTier, string>>;
+  }, [goalSettingsMap, preferences.language]);
+
+  const getGoalDescriptions = useCallback(
+    (abilityId: AbilityId): Record<GoalTier, string> => resolvedGoalMap[abilityId],
+    [resolvedGoalMap],
   );
 
   const updateGoalSetting = useCallback(

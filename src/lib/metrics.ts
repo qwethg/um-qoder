@@ -44,56 +44,105 @@ export function normalizeScores(raw?: Record<string, number>): Record<AbilityId,
 }
 
 /**
+ * 冻结的模块级角色敏感度权重常量表（零运行时对象分配）
+ */
+const HANDLER_WEIGHTS: Readonly<Record<AbilityId, number>> = Object.freeze({
+  // 核心支柱 (1.15)
+  throwing: 1.15,
+  game_iq: 1.15,
+  spatial_awareness: 1.15,
+  timing: 1.15,
+  marking: 1.15,
+  teamwork: 1.15,
+  mentality: 1.15,
+  // 次级支撑 (0.90)
+  catching: 0.9,
+  agility: 0.9,
+  endurance: 0.9,
+  // 角色弹性宽容项 (0.65)
+  running_jumping: 0.65,
+  defending: 0.65,
+});
+
+const CUTTER_WEIGHTS: Readonly<Record<AbilityId, number>> = Object.freeze({
+  // 核心支柱 (1.10)
+  running_jumping: 1.1,
+  agility: 1.1,
+  endurance: 1.1,
+  spatial_awareness: 1.1,
+  timing: 1.1,
+  catching: 1.1,
+  defending: 1.1,
+  teamwork: 1.1,
+  mentality: 1.1,
+  // 次级支撑 (0.95)
+  game_iq: 0.95,
+  marking: 0.95,
+  // 角色弹性宽容项 (0.75)
+  throwing: 0.75,
+});
+
+const EQUAL_WEIGHTS: Readonly<Record<AbilityId, number>> = Object.freeze({
+  running_jumping: 1.0,
+  agility: 1.0,
+  endurance: 1.0,
+  spatial_awareness: 1.0,
+  timing: 1.0,
+  game_iq: 1.0,
+  throwing: 1.0,
+  catching: 1.0,
+  marking: 1.0,
+  defending: 1.0,
+  teamwork: 1.0,
+  mentality: 1.0,
+});
+
+/**
  * 获取特定角色下的 12 项能力敏感度权重 w_i(r)（Spec §2.3）
  * 仅用于低于中位数 M 的下行凹陷惩罚计算，长板进化绝不被扣减圆融度
  */
 export function getRoleSensitivityWeights(role: PlayerRole = ''): Record<AbilityId, number> {
   if (role === 'Handler') {
-    return {
-      // 核心支柱 (1.15)
-      throwing: 1.15,
-      game_iq: 1.15,
-      spatial_awareness: 1.15,
-      timing: 1.15,
-      marking: 1.15,
-      teamwork: 1.15,
-      mentality: 1.15,
-      // 次级支撑 (0.90)
-      catching: 0.9,
-      agility: 0.9,
-      endurance: 0.9,
-      // 角色弹性宽容项 (0.65)
-      running_jumping: 0.65,
-      defending: 0.65,
-    };
+    return HANDLER_WEIGHTS;
   }
 
   if (role === 'Cutter') {
-    return {
-      // 核心支柱 (1.10)
-      running_jumping: 1.1,
-      agility: 1.1,
-      endurance: 1.1,
-      spatial_awareness: 1.1,
-      timing: 1.1,
-      catching: 1.1,
-      defending: 1.1,
-      teamwork: 1.1,
-      mentality: 1.1,
-      // 次级支撑 (0.95)
-      game_iq: 0.95,
-      marking: 0.95,
-      // 角色弹性宽容项 (0.75)
-      throwing: 0.75,
-    };
+    return CUTTER_WEIGHTS;
   }
 
   // Hybrid 或未指定角色：12 项均等权重 1.0
-  const equalWeights: Partial<Record<AbilityId, number>> = {};
-  for (const id of ABILITY_IDS) {
-    equalWeights[id] = 1.0;
+  return EQUAL_WEIGHTS;
+}
+
+/**
+ * 按评估记录对象引用与场上角色缓存派生指标（WeakMap 自动随记录回收，零内存泄漏）
+ */
+const assessmentMetricsCache = new WeakMap<
+  AssessmentRecord,
+  Map<PlayerRole, AssessmentMetrics>
+>();
+
+/**
+ * 读取或计算单条评估记录的缓存核心指标（O(1) 命中，避免列表、趋势图与选择器反复重算）
+ */
+export function getCachedAssessmentMetrics(
+  record: AssessmentRecord,
+  role: PlayerRole = '',
+): AssessmentMetrics {
+  let roleMap = assessmentMetricsCache.get(record);
+  if (roleMap) {
+    const cached = roleMap.get(role);
+    if (cached) {
+      return cached;
+    }
+  } else {
+    roleMap = new Map<PlayerRole, AssessmentMetrics>();
+    assessmentMetricsCache.set(record, roleMap);
   }
-  return equalWeights as Record<AbilityId, number>;
+
+  const computed = calculateAssessmentMetrics(record.scores, role);
+  roleMap.set(role, computed);
+  return computed;
 }
 
 /**
@@ -314,42 +363,67 @@ export function compareAssessments(
   };
 }
 
+/** 单日毫秒数常量 */
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
 /**
  * 判断是否需要温和提示用户进行深度正念复盘校准
  * 触发条件：自上次 'deep' 评估以来已累计 >= 5 次快速评估，或距离上次 'deep' 已超过 90 天
+ * 采用 O(N) 线性扫描替代全量排序，兼容任意乱序输入且零拷贝分配
  */
 export function shouldPromptDeepRecalibration(
   assessments: AssessmentRecord[],
   nowMs = Date.now(),
 ): boolean {
-  if (assessments.length === 0) {
+  const count = assessments.length;
+  if (count === 0) {
     return false;
   }
 
-  // 按创建时间倒序排列（最新的排在最前面）
-  const sorted = [...assessments].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+  let latestDeepTs = -Infinity;
+  let latestDeepFirstIndex = -1;
+  let oldestTs = Infinity;
 
-  const deepIndex = sorted.findIndex((a) => a.type === 'deep');
+  // 第一趟：单次时间戳解析并定位最新一次 deep 评估及全量最早评估时间
+  const timestamps = new Array<number>(count);
+  for (let i = 0; i < count; i += 1) {
+    const item = assessments[i]!;
+    const ts = Date.parse(item.createdAt);
+    timestamps[i] = ts;
 
-  // 若从未进行过深度评估
-  if (deepIndex === -1) {
-    if (sorted.length >= 5) {
-      return true;
+    if (ts < oldestTs) {
+      oldestTs = ts;
     }
-    const oldestTime = new Date(sorted[sorted.length - 1]!.createdAt).getTime();
-    const daysSinceOldest = (nowMs - oldestTime) / (1000 * 60 * 60 * 24);
-    return daysSinceOldest > 90;
+    if (item.type === 'deep' && ts > latestDeepTs) {
+      latestDeepTs = ts;
+      latestDeepFirstIndex = i;
+    }
   }
 
-  // 若在最新的 deep 评估前已有 >= 5 次 quick 评估
-  if (deepIndex >= 5) {
+  // 若从未进行过深度评估
+  if (latestDeepFirstIndex === -1) {
+    if (count >= 5) {
+      return true;
+    }
+    return (nowMs - oldestTs) / MS_PER_DAY > 90;
+  }
+
+  // 检查距离最新 deep 评估是否已超过 90 天
+  if ((nowMs - latestDeepTs) / MS_PER_DAY > 90) {
     return true;
   }
 
-  // 检查距离上次 deep 评估是否已超过 90 天
-  const lastDeepTime = new Date(sorted[deepIndex]!.createdAt).getTime();
-  const daysSinceDeep = (nowMs - lastDeepTime) / (1000 * 60 * 60 * 24);
-  return daysSinceDeep > 90;
+  // 第二趟：统计排在最新 deep 之前的 quick 记录数（与稳定降序排序下的 deepIndex 语义严格一致）
+  let newerQuickCount = 0;
+  for (let i = 0; i < count; i += 1) {
+    const ts = timestamps[i]!;
+    if (ts > latestDeepTs || (ts === latestDeepTs && i < latestDeepFirstIndex)) {
+      newerQuickCount += 1;
+      if (newerQuickCount >= 5) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }

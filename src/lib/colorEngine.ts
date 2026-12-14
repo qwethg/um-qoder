@@ -3,6 +3,7 @@ import type { AbilityCategory, RadarThemeConfig } from '../types/domain';
 /**
  * Ultimate Wheel v2 感知均匀 OKLCH 色彩空间转换与 10 阶花瓣色带生成引擎
  * 纯数学实现：sRGB <-> Linear RGB <-> OKLab <-> OKLCH，零第三方色彩库依赖
+ * 内置确定性有界内存缓存、单次色域收敛与字节十六进制查找表，消除重复浮点与字符串分配开销
  */
 
 /** 标准 8 位 sRGB 颜色结构 */
@@ -37,6 +38,53 @@ export interface PetalStepColorStop {
   rgba: string;
   /** 该阶不透明度 [0, 1] */
   alpha: number;
+}
+
+/** Hex -> OKLCH 转换有界缓存容量上限 */
+const HEX_TO_OKLCH_CACHE_MAX = 256;
+/** 10 阶花瓣色带生成有界缓存容量上限 */
+const PETAL_PALETTE_CACHE_MAX = 512;
+
+/** 预计算 0..255 字节对应的大写两位十六进制表，加速 rgbToHex 零临时字符串补零 */
+const HEX_BYTE_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0').toUpperCase(),
+);
+
+/** 预计算 0..255 sRGB 通道转线性光查找表（IEC 61966-2-1 标准） */
+const SRGB_TO_LINEAR_LUT: readonly number[] = Array.from(
+  { length: 256 },
+  (_, i) => {
+    const v = i / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  },
+);
+
+/** Hex -> OKLCH 确定性有界缓存表 */
+const hexToOklchCache = new Map<string, OklchColor>();
+/** 花瓣 10 阶色带确定性有界缓存表（通用回退键） */
+const petalPaletteCache = new Map<string, PetalStepColorStop[]>();
+/** 高频整数同辈槽位二级零分配快速缓存表：baseHex -> FixedArray[64]（消除字符串拼接开销） */
+const fastPetalSlotCache = new Map<
+  string,
+  Array<PetalStepColorStop[] | undefined>
+>();
+/** 花瓣 10 阶 rgba 字符串数组有界缓存表（加速 Canvas 海报与颜色数组读取） */
+const petalColorsCache = new Map<string, string[]>();
+
+/** 有界 Map 写入辅助：超出容量时按插入顺序淘汰最旧条目 */
+function setBoundedCache<K, V>(
+  cache: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries: number,
+): void {
+  if (cache.size >= maxEntries && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
 }
 
 /** 数值区间钳制辅助函数 */
@@ -99,20 +147,17 @@ export function hexToRgb(hex: string): RgbColor {
 
 /** 将 0..255 sRGB 结构格式化为大写 #RRGGBB 字符串 */
 export function rgbToHex(rgb: RgbColor): string {
-  const r = Math.round(clamp(rgb.r, 0, 255))
-    .toString(16)
-    .padStart(2, '0');
-  const g = Math.round(clamp(rgb.g, 0, 255))
-    .toString(16)
-    .padStart(2, '0');
-  const b = Math.round(clamp(rgb.b, 0, 255))
-    .toString(16)
-    .padStart(2, '0');
-  return `#${r}${g}${b}`.toUpperCase();
+  const rIdx = Math.round(clamp(rgb.r, 0, 255));
+  const gIdx = Math.round(clamp(rgb.g, 0, 255));
+  const bIdx = Math.round(clamp(rgb.b, 0, 255));
+  return `#${HEX_BYTE_TABLE[rIdx]}${HEX_BYTE_TABLE[gIdx]}${HEX_BYTE_TABLE[bIdx]}`;
 }
 
 /** 单通道 sRGB [0..255] 转线性光 Linear RGB [0..1]（IEC 61966-2-1 标准） */
 export function srgbChannelToLinear(channel255: number): number {
+  if (Number.isInteger(channel255) && channel255 >= 0 && channel255 <= 255) {
+    return SRGB_TO_LINEAR_LUT[channel255]!;
+  }
   const v = clamp(channel255 / 255, 0, 1);
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
@@ -125,50 +170,8 @@ export function linearChannelToSrgb(linearVal: number): number {
   return Math.round(clamp(encoded, 0, 1) * 255);
 }
 
-/** 将 OKLCH 颜色转换为未钳制的线性光 RGB（供色域映射与精确逆变换复用） */
-function oklchToLinearRgbUnclamped(
-  l: number,
-  c: number,
-  h: number,
-): { lr: number; lg: number; lb: number } {
-  const hRad = (normalizeHueDegrees(h) * Math.PI) / 180;
-  const a = c * Math.cos(hRad);
-  const bLab = c * Math.sin(hRad);
-
-  const lPrime = l + 0.3963377774 * a + 0.2158037573 * bLab;
-  const mPrime = l - 0.1055613458 * a - 0.0638541728 * bLab;
-  const sPrime = l - 0.0894841775 * a - 1.2914855480 * bLab;
-
-  const lCone = lPrime * lPrime * lPrime;
-  const mCone = mPrime * mPrime * mPrime;
-  const sCone = sPrime * sPrime * sPrime;
-
-  const lr = +4.0767416621 * lCone - 3.3077115913 * mCone + 0.2309699292 * sCone;
-  const lg = -1.2684380046 * lCone + 2.6097574011 * mCone - 0.3413193965 * sCone;
-  const lb = -0.0041960863 * lCone - 0.7034186147 * mCone + 1.7076147010 * sCone;
-
-  return { lr, lg, lb };
-}
-
-/** 判断线性光 RGB 是否处于 sRGB 合法色域内（预留极小浮点容差以保证无损往返） */
-function isLinearRgbInGamut(
-  lr: number,
-  lg: number,
-  lb: number,
-  epsilon = 0.0005,
-): boolean {
-  return (
-    lr >= -epsilon &&
-    lr <= 1 + epsilon &&
-    lg >= -epsilon &&
-    lg <= 1 + epsilon &&
-    lb >= -epsilon &&
-    lb <= 1 + epsilon
-  );
-}
-
 /**
- * 将 OKLCH 转换为 8 位 sRGB（对超色域高色度点执行保持明度与色相的二分色度收敛，避免通道硬截断造成偏色）
+ * 将 OKLCH 转换为 8 位 sRGB（零中间对象分配 + 超色域保持明度与色相的二分色度收敛）
  */
 export function oklchToRgb(color: OklchColor): RgbColor {
   const targetL = clamp(color.l, 0, 1);
@@ -182,25 +185,71 @@ export function oklchToRgb(color: OklchColor): RgbColor {
     return { r: 255, g: 255, b: 255 };
   }
 
-  let { lr, lg, lb } = oklchToLinearRgbUnclamped(targetL, targetC, targetH);
+  const hRad = (targetH * Math.PI) / 180;
+  const cosH = Math.cos(hRad);
+  const sinH = Math.sin(hRad);
+
+  const a0 = targetC * cosH;
+  const b0 = targetC * sinH;
+  const lp0 = targetL + 0.3963377774 * a0 + 0.2158037573 * b0;
+  const mp0 = targetL - 0.1055613458 * a0 - 0.0638541728 * b0;
+  const sp0 = targetL - 0.0894841775 * a0 - 1.2914855480 * b0;
+  const lc0 = lp0 * lp0 * lp0;
+  const mc0 = mp0 * mp0 * mp0;
+  const sc0 = sp0 * sp0 * sp0;
+
+  let lr = +4.0767416621 * lc0 - 3.3077115913 * mc0 + 0.2309699292 * sc0;
+  let lg = -1.2684380046 * lc0 + 2.6097574011 * mc0 - 0.3413193965 * sc0;
+  let lb = -0.0041960863 * lc0 - 0.7034186147 * mc0 + 1.7076147010 * sc0;
 
   // 若色度超出 sRGB 色域，通过二分搜索收缩色度 C，严格锁定明度 L 与色相 H 不偏移
-  if (!isLinearRgbInGamut(lr, lg, lb)) {
+  if (
+    lr < -0.0005 ||
+    lr > 1.0005 ||
+    lg < -0.0005 ||
+    lg > 1.0005 ||
+    lb < -0.0005 ||
+    lb > 1.0005
+  ) {
     let low = 0;
     let high = targetC;
     for (let iter = 0; iter < 14; iter += 1) {
       const mid = (low + high) * 0.5;
-      const candidate = oklchToLinearRgbUnclamped(targetL, mid, targetH);
-      if (isLinearRgbInGamut(candidate.lr, candidate.lg, candidate.lb, 0.0001)) {
+      const am = mid * cosH;
+      const bm = mid * sinH;
+      const lpm = targetL + 0.3963377774 * am + 0.2158037573 * bm;
+      const mpm = targetL - 0.1055613458 * am - 0.0638541728 * bm;
+      const spm = targetL - 0.0894841775 * am - 1.2914855480 * bm;
+      const lcm = lpm * lpm * lpm;
+      const mcm = mpm * mpm * mpm;
+      const scm = spm * spm * spm;
+      const candR = +4.0767416621 * lcm - 3.3077115913 * mcm + 0.2309699292 * scm;
+      const candG = -1.2684380046 * lcm + 2.6097574011 * mcm - 0.3413193965 * scm;
+      const candB = -0.0041960863 * lcm - 0.7034186147 * mcm + 1.7076147010 * scm;
+      if (
+        candR >= -0.0001 &&
+        candR <= 1.0001 &&
+        candG >= -0.0001 &&
+        candG <= 1.0001 &&
+        candB >= -0.0001 &&
+        candB <= 1.0001
+      ) {
         low = mid;
       } else {
         high = mid;
       }
     }
-    const mapped = oklchToLinearRgbUnclamped(targetL, low, targetH);
-    lr = mapped.lr;
-    lg = mapped.lg;
-    lb = mapped.lb;
+    const af = low * cosH;
+    const bf = low * sinH;
+    const lpf = targetL + 0.3963377774 * af + 0.2158037573 * bf;
+    const mpf = targetL - 0.1055613458 * af - 0.0638541728 * bf;
+    const spf = targetL - 0.0894841775 * af - 1.2914855480 * bf;
+    const lcf = lpf * lpf * lpf;
+    const mcf = mpf * mpf * mpf;
+    const scf = spf * spf * spf;
+    lr = +4.0767416621 * lcf - 3.3077115913 * mcf + 0.2309699292 * scf;
+    lg = -1.2684380046 * lcf + 2.6097574011 * mcf - 0.3413193965 * scf;
+    lb = -0.0041960863 * lcf - 0.7034186147 * mcf + 1.7076147010 * scf;
   }
 
   return {
@@ -211,13 +260,19 @@ export function oklchToRgb(color: OklchColor): RgbColor {
 }
 
 /**
- * 将 Hex 颜色（#RRGGBB 或 #RGB）精确转换为 OKLCH 色彩空间坐标
+ * 将 Hex 颜色（#RRGGBB 或 #RGB）精确转换为 OKLCH 色彩空间坐标（内置 256 条有界缓存）
  */
 export function hexToOklch(hex: string): OklchColor {
-  const { r, g, b } = hexToRgb(hex);
-  const lr = srgbChannelToLinear(r);
-  const lg = srgbChannelToLinear(g);
-  const lb = srgbChannelToLinear(b);
+  const cacheKey = hex.trim();
+  const cached = hexToOklchCache.get(cacheKey);
+  if (cached !== undefined) {
+    return { l: cached.l, c: cached.c, h: cached.h };
+  }
+
+  const { r, g, b } = hexToRgb(cacheKey);
+  const lr = SRGB_TO_LINEAR_LUT[r]!;
+  const lg = SRGB_TO_LINEAR_LUT[g]!;
+  const lb = SRGB_TO_LINEAR_LUT[b]!;
 
   // Linear sRGB -> LMS 锥体响应（Björn Ottosson 标准矩阵）
   const lCone = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
@@ -237,11 +292,19 @@ export function hexToOklch(hex: string): OklchColor {
   const c = Math.hypot(a, bLab);
   const rawHue = c < 1e-7 ? 0 : (Math.atan2(bLab, a) * 180) / Math.PI;
 
-  return {
+  const result: OklchColor = {
     l: clamp(l, 0, 1),
     c: Math.max(0, c),
     h: normalizeHueDegrees(rawHue),
   };
+
+  setBoundedCache(
+    hexToOklchCache,
+    cacheKey,
+    { l: result.l, c: result.c, h: result.h },
+    HEX_TO_OKLCH_CACHE_MAX,
+  );
+  return result;
 }
 
 /**
@@ -256,7 +319,7 @@ export function oklchToHex(color: OklchColor): string {
  */
 export function oklchToRgba(color: OklchColor, alpha = 1): string {
   const { r, g, b } = oklchToRgb(color);
-  const safeAlpha = Number(clamp(alpha, 0, 1).toFixed(4));
+  const safeAlpha = Math.round(clamp(alpha, 0, 1) * 10000) / 10000;
   return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
 }
 
@@ -277,7 +340,7 @@ export function computeSiblingHueOffset(
 }
 
 /**
- * 生成单个花瓣从内圈第 1 阶到外圈第 10 阶的完整色带结构列表
+ * 生成单个花瓣从内圈第 1 阶到外圈第 10 阶的完整色带结构列表（单次色域收敛 + 512 条有界确定性缓存）
  *
  * 曲线规范（Spec §4.3）：
  * - 浅色模式 (!isDark)：
@@ -295,6 +358,32 @@ export function generatePetalStepPalette(
   siblingTotal = 1,
   isDark = false,
 ): PetalStepColorStop[] {
+  // 对常规整数同辈参数 (0 <= siblingIndex < 4, 1 <= siblingTotal <= 4) 走位运算零分配槽位直查
+  const canUseFastSlot =
+    (siblingIndex | 0) === siblingIndex &&
+    (siblingTotal | 0) === siblingTotal &&
+    siblingIndex >= 0 &&
+    siblingIndex < 4 &&
+    siblingTotal >= 1 &&
+    siblingTotal <= 4;
+  const fastSlotIdx = canUseFastSlot
+    ? ((isDark ? 1 : 0) << 5) | (siblingTotal << 2) | siblingIndex
+    : -1;
+
+  if (canUseFastSlot) {
+    const bucket = fastPetalSlotCache.get(baseHex);
+    const hit = bucket?.[fastSlotIdx];
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+
+  const cacheKey = `${baseHex}|${siblingIndex}|${siblingTotal}|${isDark ? 1 : 0}`;
+  const cached = petalPaletteCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const base = hexToOklch(baseHex);
   const deltaHue = computeSiblingHueOffset(siblingIndex, siblingTotal);
   const targetHue = normalizeHueDegrees(base.h + deltaHue);
@@ -318,16 +407,27 @@ export function generatePetalStepPalette(
       c: Math.max(0, lerp(cStart, cEnd, t)),
       h: targetHue,
     };
-    const alpha = Number(clamp(lerp(alphaStart, alphaEnd, t), 0, 1).toFixed(4));
+    const alpha = Math.round(clamp(lerp(alphaStart, alphaEnd, t), 0, 1) * 10000) / 10000;
+    // 每阶仅执行一次 oklchToRgb 色域二分收敛，同时派生 hex 与 rgba
+    const rgb = oklchToRgb(oklch);
     stops.push({
       step,
       oklch,
-      hex: oklchToHex(oklch),
-      rgba: oklchToRgba(oklch, alpha),
+      hex: rgbToHex(rgb),
+      rgba: `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`,
       alpha,
     });
   }
 
+  setBoundedCache(petalPaletteCache, cacheKey, stops, PETAL_PALETTE_CACHE_MAX);
+  if (canUseFastSlot) {
+    let bucket = fastPetalSlotCache.get(baseHex);
+    if (bucket === undefined) {
+      bucket = new Array<PetalStepColorStop[] | undefined>(64);
+      setBoundedCache(fastPetalSlotCache, baseHex, bucket, HEX_TO_OKLCH_CACHE_MAX);
+    }
+    bucket[fastSlotIdx] = stops;
+  }
   return stops;
 }
 
@@ -341,12 +441,19 @@ export function generatePetalStepColors(
   siblingTotal = 1,
   isDark = false,
 ): string[] {
-  return generatePetalStepPalette(
+  const cacheKey = `${baseHex}|${siblingIndex}|${siblingTotal}|${isDark ? 1 : 0}`;
+  const cached = petalColorsCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const colors = generatePetalStepPalette(
     baseHex,
     siblingIndex,
     siblingTotal,
     isDark,
   ).map((stop) => stop.rgba);
+  setBoundedCache(petalColorsCache, cacheKey, colors, PETAL_PALETTE_CACHE_MAX);
+  return colors;
 }
 
 /**

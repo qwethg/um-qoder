@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   BookOpen,
@@ -19,7 +19,15 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { AbilityCategory, AbilityId } from '../types/domain';
+import type {
+  AbilityCategory,
+  AbilityId,
+  FieldPulseNote,
+  GoalTier,
+  LanguageCode,
+  MicroPact,
+  RadarThemeConfig,
+} from '../types/domain';
 import { AiCoachPanel } from '../components/ai/AiCoachPanel';
 import { UltimateWheelChart } from '../components/wheel/UltimateWheelChart';
 import {
@@ -32,8 +40,8 @@ import { createTranslator } from '../constants/i18n';
 import { getCategoryColorFromTheme } from '../constants/themes';
 import { useApp } from '../context/AppContext';
 import {
-  calculateAssessmentMetrics,
   createEmptyScores,
+  getCachedAssessmentMetrics,
   shouldPromptDeepRecalibration,
 } from '../lib/metrics';
 
@@ -71,6 +79,427 @@ function renderDeltaBadge(delta: number, suffix = '') {
     </span>
   );
 }
+
+/** 独立微契约与 10 秒草地脉冲卡片入参契约 */
+interface DashboardMicroPactsCardProps {
+  lang: LanguageCode;
+  latestScores: Record<string, number>;
+  currentRadarTheme: RadarThemeConfig;
+  activeMicroFocusIds: AbilityId[];
+  activeMicroPacts: MicroPact[];
+  fieldPulses: FieldPulseNote[];
+  getGoalDescriptions: (abilityId: AbilityId) => Record<GoalTier, string>;
+  toggleMicroFocusId: (id: AbilityId) => Promise<void>;
+  updateMicroPactCue: (abilityId: AbilityId, cueAndAction: string) => Promise<void>;
+  addFieldPulse: (abilityId: AbilityId, note: string) => Promise<void>;
+  deleteFieldPulse: (pulseId: string) => Promise<void>;
+  onSelectAbility: (id: AbilityId) => void;
+}
+
+/**
+ * 独立的「本周期场上微契约与 10 秒草地脉冲」状态隔离卡片
+ * 将高频键入的微契约草稿与脉冲随记输入框状态收敛在子组件内部，
+ * 避免键入时触发 DashboardPage、UltimateWheelChart 与 AiCoachPanel 的无效重渲染。
+ */
+const DashboardMicroPactsCard = memo(function DashboardMicroPactsCard({
+  lang,
+  latestScores,
+  currentRadarTheme,
+  activeMicroFocusIds,
+  activeMicroPacts,
+  fieldPulses,
+  getGoalDescriptions,
+  toggleMicroFocusId,
+  updateMicroPactCue,
+  addFieldPulse,
+  deleteFieldPulse,
+  onSelectAbility,
+}: DashboardMicroPactsCardProps) {
+  const t = useMemo(() => createTranslator(lang), [lang]);
+  const pulseDateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+      }),
+    [lang],
+  );
+
+  const [isPickingMicroFocus, setIsPickingMicroFocus] =
+    useState<boolean>(false);
+
+  // 微契约行内编辑状态（隔离在本组件内）
+  const [editingPactId, setEditingPactId] = useState<AbilityId | null>(null);
+  const [pactCueDraft, setPactCueDraft] = useState<string>('');
+
+  // 10 秒草地脉冲折叠输入框状态（隔离在本组件内）
+  const [openPulseAbilityId, setOpenPulseAbilityId] =
+    useState<AbilityId | null>(null);
+  const [pulseDraftMap, setPulseDraftMap] = useState<Record<string, string>>(
+    {},
+  );
+
+  // 按能力 ID 预分组最近 2 条草地脉冲随记，避免渲染循环重复过滤
+  const pulsesByAbility = useMemo(() => {
+    const map = new Map<AbilityId, FieldPulseNote[]>();
+    for (const pulse of fieldPulses) {
+      const list = map.get(pulse.abilityId);
+      if (!list) {
+        map.set(pulse.abilityId, [pulse]);
+      } else if (list.length < 2) {
+        list.push(pulse);
+      }
+    }
+    return map;
+  }, [fieldPulses]);
+
+  // 保存微契约动作编辑
+  const handleSavePactCue = async (abilityId: AbilityId): Promise<void> => {
+    await updateMicroPactCue(abilityId, pactCueDraft);
+    setEditingPactId(null);
+    setPactCueDraft('');
+  };
+
+  // 快速提交一条 10 秒草地脉冲体感随记
+  const handleSubmitFieldPulse = async (
+    abilityId: AbilityId,
+  ): Promise<void> => {
+    const rawText = pulseDraftMap[abilityId]?.trim() ?? '';
+    if (!rawText) {
+      return;
+    }
+    await addFieldPulse(abilityId, rawText);
+    setPulseDraftMap((prev) => ({ ...prev, [abilityId]: '' }));
+    setOpenPulseAbilityId(null);
+  };
+
+  return (
+    <div className="surface-card p-5 space-y-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-1.5">
+            <Compass
+              size={16}
+              strokeWidth={1.75}
+              style={{ color: 'var(--brand-accent)' }}
+            />
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              {t('dashboardMicroPactTitle')}
+            </h2>
+            <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
+              ({activeMicroPacts.length}/3)
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            {t('dashboardMicroPactDesc')}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setIsPickingMicroFocus((prev) => !prev)}
+          className="shrink-0 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            backgroundColor: isPickingMicroFocus
+              ? 'var(--bg-subtle)'
+              : 'transparent',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {isPickingMicroFocus
+            ? t('close')
+            : lang === 'zh'
+              ? '调整契约'
+              : 'Customize'}
+        </button>
+      </div>
+
+      {isPickingMicroFocus && (
+        <div
+          className="flex flex-wrap gap-1.5 rounded-xl p-3"
+          style={{ backgroundColor: 'var(--bg-subtle)' }}
+        >
+          {ABILITIES.map((ability) => {
+            const checked = activeMicroFocusIds.includes(ability.id);
+            return (
+              <button
+                key={ability.id}
+                type="button"
+                onClick={() => {
+                  void toggleMicroFocusId(ability.id);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors"
+                style={{
+                  borderColor: checked
+                    ? 'var(--brand-accent)'
+                    : 'var(--border-subtle)',
+                  backgroundColor: checked
+                    ? 'var(--brand-accent)'
+                    : 'var(--bg-surface)',
+                  color: checked
+                    ? 'var(--bg-surface)'
+                    : 'var(--text-primary)',
+                }}
+              >
+                <span>
+                  {lang === 'zh' ? ability.nameZh : ability.nameEn}
+                </span>
+                <span className="font-mono-tabular opacity-80">
+                  {(latestScores[ability.id] ?? 0).toFixed(1)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {activeMicroPacts.length === 0 ? (
+        <div
+          className="rounded-xl border border-dashed p-4 text-center text-xs text-[var(--text-muted)]"
+          style={{ borderColor: 'var(--border-strong)' }}
+        >
+          {t('dashboardMicroPactEmpty')}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {activeMicroPacts.map((pact) => {
+            const id = pact.abilityId;
+            const ability = ABILITY_MAP[id];
+            const score = latestScores[id] ?? 0;
+            const idealText = getGoalDescriptions(id)[10];
+            const isEditingCue = editingPactId === id;
+            const isPulseOpen = openPulseAbilityId === id;
+            const pulseDraft = pulseDraftMap[id] ?? '';
+            const abilityPulses = pulsesByAbility.get(id) ?? [];
+
+            return (
+              <div
+                key={id}
+                className="rounded-xl border p-3.5 space-y-2.5 transition-colors"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                {/* 能力标题行与当前分 → 10分理想态 */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectAbility(id)}
+                    className="inline-flex items-center gap-1.5 text-left text-xs font-semibold text-[var(--text-primary)] hover:opacity-85"
+                  >
+                    <span
+                      className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold text-white"
+                      style={{
+                        backgroundColor: getCategoryColorFromTheme(
+                          currentRadarTheme,
+                          ability.category,
+                        ),
+                      }}
+                    >
+                      {ability.pillar}
+                    </span>
+                    <span>
+                      {lang === 'zh' ? ability.nameZh : ability.nameEn}
+                    </span>
+                  </button>
+
+                  <span className="font-mono-tabular text-xs font-semibold text-[var(--brand-accent)]">
+                    {score.toFixed(1)} → 10.0
+                  </span>
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {idealText}
+                </p>
+
+                {/* 场景触发微动作（点击即可行内编辑） */}
+                {isEditingCue ? (
+                  <div className="space-y-2">
+                    <textarea
+                      rows={2}
+                      value={pactCueDraft}
+                      onChange={(e) => setPactCueDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSavePactCue(id);
+                        } else if (e.key === 'Escape') {
+                          setEditingPactId(null);
+                        }
+                      }}
+                      placeholder={t('microPactCuePlaceholder')}
+                      className="font-editorial w-full rounded-lg border p-2.5 text-xs sm:text-sm outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--brand-accent)',
+                        color: 'var(--text-primary)',
+                      }}
+                      autoFocus
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleSavePactCue(id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
+                        style={{
+                          backgroundColor: 'var(--brand-accent)',
+                          color: 'var(--bg-surface)',
+                        }}
+                      >
+                        <Check size={12} strokeWidth={2} />
+                        <span>{t('save')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingPactId(null)}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <X size={12} strokeWidth={1.75} />
+                        <span>{t('cancel')}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => {
+                      setEditingPactId(id);
+                      setPactCueDraft(pact.cueAndAction);
+                    }}
+                    title={t('edit')}
+                    className="group cursor-pointer rounded-lg border p-2.5 transition-colors"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)]">
+                      <span>{t('microPactCueLabel')}</span>
+                      <span className="inline-flex items-center gap-0.5 opacity-80 group-hover:text-[var(--brand-accent)]">
+                        <Edit3 size={11} strokeWidth={1.75} />
+                        <span>{t('edit')}</span>
+                      </span>
+                    </div>
+                    <p className="font-editorial text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
+                      {pact.cueAndAction}
+                    </p>
+                  </div>
+                )}
+
+                {/* 10 秒草地脉冲体感随记列表与快捷折叠输入条 */}
+                <div className="space-y-1.5 pt-0.5">
+                  {abilityPulses.length > 0 && (
+                    <div className="space-y-1">
+                      {abilityPulses.map((pulse) => (
+                        <div
+                          key={pulse.id}
+                          className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+                          style={{ backgroundColor: 'var(--bg-canvas)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-mono-tabular mr-1.5 text-[10px] text-[var(--text-muted)]">
+                              {pulseDateFormatter.format(
+                                new Date(pulse.createdAt),
+                              )}
+                            </span>
+                            <span className="text-[var(--text-secondary)] break-words">
+                              {pulse.note}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteFieldPulse(pulse.id);
+                            }}
+                            aria-label={t('delete')}
+                            className="shrink-0 p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            <X size={12} strokeWidth={1.75} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {isPulseOpen ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={pulseDraft}
+                        onChange={(e) =>
+                          setPulseDraftMap((prev) => ({
+                            ...prev,
+                            [id]: e.target.value,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSubmitFieldPulse(id);
+                          } else if (e.key === 'Escape') {
+                            setOpenPulseAbilityId(null);
+                          }
+                        }}
+                        placeholder={t('fieldPulseInputPlaceholder')}
+                        className="min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-strong)',
+                          color: 'var(--text-primary)',
+                        }}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        disabled={!pulseDraft.trim()}
+                        onClick={() => {
+                          void handleSubmitFieldPulse(id);
+                        }}
+                        className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold disabled:opacity-45"
+                        style={{
+                          backgroundColor: 'var(--brand-accent)',
+                          color: 'var(--bg-surface)',
+                        }}
+                      >
+                        {t('fieldPulseSaveButton')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOpenPulseAbilityId(null)}
+                        className="shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <X size={13} strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setOpenPulseAbilityId(id)}
+                      className="inline-flex items-center gap-1 text-xs font-medium transition-opacity hover:opacity-85"
+                      style={{ color: 'var(--brand-accent)' }}
+                    >
+                      <Plus size={12} strokeWidth={2} />
+                      <span>
+                        {t('fieldPulseAddTrigger').replace(/^\+\s*/, '')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
 
 /**
  * 图腾仪表盘主页（DashboardPage）
@@ -110,43 +539,55 @@ export function DashboardPage() {
   const t = useMemo(() => createTranslator(lang), [lang]);
   const isDark = resolvedTheme === 'dark';
 
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(lang === 'zh' ? 'zh-CN' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      }),
+    [lang],
+  );
+
   const [selectedAbilityId, setSelectedAbilityId] =
     useState<AbilityId | null>(null);
   const [showGhostOverlay, setShowGhostOverlay] = useState<boolean>(false);
-  const [isPickingMicroFocus, setIsPickingMicroFocus] =
-    useState<boolean>(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState<boolean>(false);
-
-  // 微契约行内编辑状态
-  const [editingPactId, setEditingPactId] = useState<AbilityId | null>(null);
-  const [pactCueDraft, setPactCueDraft] = useState<string>('');
-
-  // 10 秒草地脉冲折叠输入框状态
-  const [openPulseAbilityId, setOpenPulseAbilityId] =
-    useState<AbilityId | null>(null);
-  const [pulseDraftMap, setPulseDraftMap] = useState<Record<string, string>>(
-    {},
-  );
 
   const emptyZeroScores = useMemo(() => createEmptyScores(0), []);
 
-  // 计算最新与上一次评估的角色感知核心指标
+  // 保持稳定的扇区点击回调引用，确保 React.memo(UltimateWheelChart) 不因父组件渲染失效
+  const handleToggleAbility = useCallback((id: AbilityId) => {
+    setSelectedAbilityId((prev) => (prev === id ? null : id));
+  }, []);
+
+  const handleSelectAbilityDirect = useCallback((id: AbilityId) => {
+    setSelectedAbilityId(id);
+  }, []);
+
+  // 借助 WeakMap 缓存计算最新与上一次评估的角色感知核心指标
   const latestMetrics = useMemo(
     () =>
       latestAssessment
-        ? calculateAssessmentMetrics(latestAssessment.scores, playerProfile.role)
+        ? getCachedAssessmentMetrics(latestAssessment, playerProfile.role)
         : null,
     [latestAssessment, playerProfile.role],
   );
   const prevMetrics = useMemo(
     () =>
       previousAssessment
-        ? calculateAssessmentMetrics(
-            previousAssessment.scores,
-            playerProfile.role,
-          )
+        ? getCachedAssessmentMetrics(previousAssessment, playerProfile.role)
         : null,
     [previousAssessment, playerProfile.role],
+  );
+
+  // 缓存顶部日期字符串，避免每次状态切换重建 Intl 格式化器
+  const formattedDate = useMemo(
+    () =>
+      latestAssessment
+        ? dateFormatter.format(new Date(latestAssessment.createdAt))
+        : '',
+    [dateFormatter, latestAssessment],
   );
 
   // 判断是否需要浮现深度正念复盘温和提醒卡片
@@ -165,26 +606,6 @@ export function DashboardPage() {
     latestAssessment,
     preferences.dismissedRecalibrationAssessmentId,
   ]);
-
-  // 保存微契约动作编辑
-  const handleSavePactCue = async (abilityId: AbilityId): Promise<void> => {
-    await updateMicroPactCue(abilityId, pactCueDraft);
-    setEditingPactId(null);
-    setPactCueDraft('');
-  };
-
-  // 快速提交一条 10 秒草地脉冲体感随记
-  const handleSubmitFieldPulse = async (
-    abilityId: AbilityId,
-  ): Promise<void> => {
-    const rawText = pulseDraftMap[abilityId]?.trim() ?? '';
-    if (!rawText) {
-      return;
-    }
-    await addFieldPulse(abilityId, rawText);
-    setPulseDraftMap((prev) => ({ ...prev, [abilityId]: '' }));
-    setOpenPulseAbilityId(null);
-  };
 
   // ==================== 1. 空状态：呼吸微动的正十二边形空轮 ====================
   if (!latestAssessment || !latestMetrics) {
@@ -295,11 +716,6 @@ export function DashboardPage() {
   const selectedNote = selectedAbilityId
     ? latestAssessment.notes[selectedAbilityId]?.trim()
     : '';
-
-  const formattedDate = new Date(latestAssessment.createdAt).toLocaleDateString(
-    lang === 'zh' ? 'zh-CN' : 'en-US',
-    { year: 'numeric', month: 'short', day: 'numeric' },
-  );
 
   return (
     <div className="space-y-6 pb-10">
@@ -609,9 +1025,7 @@ export function DashboardPage() {
               styleMode={preferences.radarStyle}
               isDark={isDark}
               selectedAbilityId={selectedAbilityId}
-              onSelectAbility={(id) =>
-                setSelectedAbilityId((prev) => (prev === id ? null : id))
-              }
+              onSelectAbility={handleToggleAbility}
               microFocusIds={activeMicroFocusIds}
               language={lang}
             />
@@ -825,336 +1239,21 @@ export function DashboardPage() {
             )}
           </div>
 
-          {/* 2. 本周期场上微契约（Micro-Pacts）与 10 秒草地脉冲闭环 */}
-          <div className="surface-card p-5 space-y-3.5">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <Compass
-                    size={16}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--brand-accent)' }}
-                  />
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    {t('dashboardMicroPactTitle')}
-                  </h2>
-                  <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
-                    ({activeMicroPacts.length}/3)
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  {t('dashboardMicroPactDesc')}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsPickingMicroFocus((prev) => !prev)}
-                className="shrink-0 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: isPickingMicroFocus
-                    ? 'var(--bg-subtle)'
-                    : 'transparent',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {isPickingMicroFocus
-                  ? t('close')
-                  : lang === 'zh'
-                    ? '调整契约'
-                    : 'Customize'}
-              </button>
-            </div>
-
-            {isPickingMicroFocus && (
-              <div
-                className="flex flex-wrap gap-1.5 rounded-xl p-3"
-                style={{ backgroundColor: 'var(--bg-subtle)' }}
-              >
-                {ABILITIES.map((ability) => {
-                  const checked = activeMicroFocusIds.includes(ability.id);
-                  return (
-                    <button
-                      key={ability.id}
-                      type="button"
-                      onClick={() => {
-                        void toggleMicroFocusId(ability.id);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors"
-                      style={{
-                        borderColor: checked
-                          ? 'var(--brand-accent)'
-                          : 'var(--border-subtle)',
-                        backgroundColor: checked
-                          ? 'var(--brand-accent)'
-                          : 'var(--bg-surface)',
-                        color: checked
-                          ? 'var(--bg-surface)'
-                          : 'var(--text-primary)',
-                      }}
-                    >
-                      <span>
-                        {lang === 'zh' ? ability.nameZh : ability.nameEn}
-                      </span>
-                      <span className="font-mono-tabular opacity-80">
-                        {(latestAssessment.scores[ability.id] ?? 0).toFixed(1)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeMicroPacts.length === 0 ? (
-              <div
-                className="rounded-xl border border-dashed p-4 text-center text-xs text-[var(--text-muted)]"
-                style={{ borderColor: 'var(--border-strong)' }}
-              >
-                {t('dashboardMicroPactEmpty')}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {activeMicroPacts.map((pact) => {
-                  const id = pact.abilityId;
-                  const ability = ABILITY_MAP[id];
-                  const score = latestAssessment.scores[id] ?? 0;
-                  const idealText = getGoalDescriptions(id)[10];
-                  const isEditingCue = editingPactId === id;
-                  const isPulseOpen = openPulseAbilityId === id;
-                  const pulseDraft = pulseDraftMap[id] ?? '';
-                  const abilityPulses = fieldPulses
-                    .filter((item) => item.abilityId === id)
-                    .slice(0, 2);
-
-                  return (
-                    <div
-                      key={id}
-                      className="rounded-xl border p-3.5 space-y-2.5 transition-colors"
-                      style={{
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderColor: 'var(--border-subtle)',
-                      }}
-                    >
-                      {/* 能力标题行与当前分 → 10分理想态 */}
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedAbilityId(id)}
-                          className="inline-flex items-center gap-1.5 text-left text-xs font-semibold text-[var(--text-primary)] hover:opacity-85"
-                        >
-                          <span
-                            className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold text-white"
-                            style={{
-                              backgroundColor: getCategoryColorFromTheme(
-                                currentRadarTheme,
-                                ability.category,
-                              ),
-                            }}
-                          >
-                            {ability.pillar}
-                          </span>
-                          <span>
-                            {lang === 'zh' ? ability.nameZh : ability.nameEn}
-                          </span>
-                        </button>
-
-                        <span className="font-mono-tabular text-xs font-semibold text-[var(--brand-accent)]">
-                          {score.toFixed(1)} → 10.0
-                        </span>
-                      </div>
-
-                      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        {idealText}
-                      </p>
-
-                      {/* 场景触发微动作（点击即可行内编辑） */}
-                      {isEditingCue ? (
-                        <div className="space-y-2">
-                          <textarea
-                            rows={2}
-                            value={pactCueDraft}
-                            onChange={(e) => setPactCueDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault();
-                                void handleSavePactCue(id);
-                              } else if (e.key === 'Escape') {
-                                setEditingPactId(null);
-                              }
-                            }}
-                            placeholder={t('microPactCuePlaceholder')}
-                            className="font-editorial w-full rounded-lg border p-2.5 text-xs sm:text-sm outline-none"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--brand-accent)',
-                              color: 'var(--text-primary)',
-                            }}
-                            autoFocus
-                          />
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void handleSavePactCue(id);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium"
-                              style={{
-                                backgroundColor: 'var(--brand-accent)',
-                                color: 'var(--bg-surface)',
-                              }}
-                            >
-                              <Check size={12} strokeWidth={2} />
-                              <span>{t('save')}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingPactId(null)}
-                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs"
-                              style={{
-                                borderColor: 'var(--border-subtle)',
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              <X size={12} strokeWidth={1.75} />
-                              <span>{t('cancel')}</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div
-                          onClick={() => {
-                            setEditingPactId(id);
-                            setPactCueDraft(pact.cueAndAction);
-                          }}
-                          title={t('edit')}
-                          className="group cursor-pointer rounded-lg border p-2.5 transition-colors"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-subtle)',
-                          }}
-                        >
-                          <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)]">
-                            <span>{t('microPactCueLabel')}</span>
-                            <span className="inline-flex items-center gap-0.5 opacity-80 group-hover:text-[var(--brand-accent)]">
-                              <Edit3 size={11} strokeWidth={1.75} />
-                              <span>{t('edit')}</span>
-                            </span>
-                          </div>
-                          <p className="font-editorial text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
-                            {pact.cueAndAction}
-                          </p>
-                        </div>
-                      )}
-
-                      {/* 10 秒草地脉冲体感随记列表与快捷折叠输入条 */}
-                      <div className="space-y-1.5 pt-0.5">
-                        {abilityPulses.length > 0 && (
-                          <div className="space-y-1">
-                            {abilityPulses.map((pulse) => (
-                              <div
-                                key={pulse.id}
-                                className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
-                                style={{ backgroundColor: 'var(--bg-canvas)' }}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <span className="font-mono-tabular mr-1.5 text-[10px] text-[var(--text-muted)]">
-                                    {new Date(
-                                      pulse.createdAt,
-                                    ).toLocaleDateString(
-                                      lang === 'zh' ? 'zh-CN' : 'en-US',
-                                      { month: 'short', day: 'numeric' },
-                                    )}
-                                  </span>
-                                  <span className="text-[var(--text-secondary)] break-words">
-                                    {pulse.note}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void deleteFieldPulse(pulse.id);
-                                  }}
-                                  aria-label={t('delete')}
-                                  className="shrink-0 p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                >
-                                  <X size={12} strokeWidth={1.75} />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {isPulseOpen ? (
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={pulseDraft}
-                              onChange={(e) =>
-                                setPulseDraftMap((prev) => ({
-                                  ...prev,
-                                  [id]: e.target.value,
-                                }))
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  void handleSubmitFieldPulse(id);
-                                } else if (e.key === 'Escape') {
-                                  setOpenPulseAbilityId(null);
-                                }
-                              }}
-                              placeholder={t('fieldPulseInputPlaceholder')}
-                              className="min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-xs outline-none"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border-strong)',
-                                color: 'var(--text-primary)',
-                              }}
-                              autoFocus
-                            />
-                            <button
-                              type="button"
-                              disabled={!pulseDraft.trim()}
-                              onClick={() => {
-                                void handleSubmitFieldPulse(id);
-                              }}
-                              className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold disabled:opacity-45"
-                              style={{
-                                backgroundColor: 'var(--brand-accent)',
-                                color: 'var(--bg-surface)',
-                              }}
-                            >
-                              {t('fieldPulseSaveButton')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setOpenPulseAbilityId(null)}
-                              className="shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            >
-                              <X size={13} strokeWidth={1.75} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setOpenPulseAbilityId(id)}
-                            className="inline-flex items-center gap-1 text-xs font-medium transition-opacity hover:opacity-85"
-                            style={{ color: 'var(--brand-accent)' }}
-                          >
-                            <Plus size={12} strokeWidth={2} />
-                            <span>
-                              {t('fieldPulseAddTrigger').replace(/^\+\s*/, '')}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {/* 2. 本周期场上微契约（Micro-Pacts）与 10 秒草地脉冲独立隔离组件 */}
+          <DashboardMicroPactsCard
+            lang={lang}
+            latestScores={latestAssessment.scores}
+            currentRadarTheme={currentRadarTheme}
+            activeMicroFocusIds={activeMicroFocusIds}
+            activeMicroPacts={activeMicroPacts}
+            fieldPulses={fieldPulses}
+            getGoalDescriptions={getGoalDescriptions}
+            toggleMicroFocusId={toggleMicroFocusId}
+            updateMicroPactCue={updateMicroPactCue}
+            addFieldPulse={addFieldPulse}
+            deleteFieldPulse={deleteFieldPulse}
+            onSelectAbility={handleSelectAbilityDirect}
+          />
 
           {/* 3. 四维能力分布舱（身体 ATH · 意识 AWR · 技术 TEC · 心灵 MNT） */}
           <div className="surface-card p-5 space-y-4">
@@ -1199,11 +1298,7 @@ export function DashboardPage() {
                           <button
                             key={abilityId}
                             type="button"
-                            onClick={() =>
-                              setSelectedAbilityId((prev) =>
-                                prev === abilityId ? null : abilityId,
-                              )
-                            }
+                            onClick={() => handleToggleAbility(abilityId)}
                             className="flex flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors"
                             style={{
                               borderColor: isSelected
